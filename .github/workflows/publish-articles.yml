@@ -1,0 +1,249 @@
+name: Org Reusable Daily Articles Publisher
+
+# Org-level reusable blog generator, fact/word checker, and multi-channel publisher.
+# Any union-mate topic/product repository calls this workflow with its own
+# `blog/product.json`, `blog/facts/`, and `blog/topics.json` (zero hardcoding):
+#
+#   jobs:
+#     articles:
+#       uses: union-mate/.github/.github/workflows/publish-articles.yml@main
+#       with:
+#         config_path: blog/product.json
+#       secrets: inherit
+#
+# All topic repos share ONE content archive & weekly channel-cap ledger (`content_repo`,
+# default `union-mate/ains-blog-content`), serialized by concurrency group so two repos
+# never race or exceed channel rate caps.
+
+on:
+  workflow_call:
+    inputs:
+      config_path:
+        description: "Path to product blog config JSON inside the caller repo"
+        type: string
+        default: "blog/product.json"
+      content_repo:
+        description: "Shared archive repo (owner/repo) for generated articles & channel-cap ledger"
+        type: string
+        default: "union-mate/ains-blog-content"
+      content_branch:
+        description: "Branch of content_repo holding content/"
+        type: string
+        default: "main"
+      task:
+        description: "Task to run: daily or check-keys"
+        type: string
+        default: "daily"
+      dry_run:
+        description: "Dry run: show what would be written and posted without calling APIs or committing"
+        type: boolean
+        default: false
+      day:
+        description: "Optional past UTC date (YYYY-MM-DD) to resume; empty means today (UTC)"
+        type: string
+        default: ""
+      engine_repo:
+        description: "Repository holding scripts/daily/ (default union-mate/.github)"
+        type: string
+        default: "union-mate/.github"
+      engine_ref:
+        description: "Ref of engine_repo containing scripts/daily/"
+        type: string
+        default: "main"
+
+concurrency:
+  group: union-mate-articles-${{ inputs.content_repo }}
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    if: inputs.task == 'daily'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+      BLOG_CONFIG: ${{ github.workspace }}/source/${{ inputs.config_path }}
+      BLOG_SOURCE_REPO: ${{ github.workspace }}/source
+      CONTENT_DIR: ${{ github.workspace }}/data/content
+      DATA_BRANCH: ${{ inputs.content_branch }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout caller product repository
+        uses: actions/checkout@v4
+        with:
+          path: source
+      - name: Checkout org blog engine
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+      - name: Checkout shared blog content archive
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.content_repo }}
+          ref: ${{ inputs.content_branch }}
+          path: data
+          token: ${{ secrets.CONTENT_PUSH_TOKEN || github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify caller blog config exists
+        run: test -f "${BLOG_CONFIG}" || { echo "::error::Missing caller config ${BLOG_CONFIG}"; exit 1; }
+      - name: Test org blog engine (offline)
+        working-directory: engine
+        run: node --test "scripts/daily/*.test.mjs" scripts/content-queue.test.mjs
+      - name: Configure UTC date and push helper
+        env:
+          DAY_INPUT: ${{ inputs.day }}
+          HAS_PUSH_TOKEN: ${{ secrets.CONTENT_PUSH_TOKEN != '' && '1' || '0' }}
+        run: |
+          DAY="$DAY_INPUT"
+          NOW="$(date -u +%F)"
+          if [ -n "$DAY" ]; then
+            if ! printf '%s' "$DAY" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || [ "$DAY" \> "$NOW" ]; then
+              echo "::error::day must be YYYY-MM-DD and not in the future"; exit 1
+            fi
+          else
+            DAY="$NOW"
+          fi
+          echo "TODAY=$DAY" >> "$GITHUB_ENV"
+          echo "CAN_COMMIT=$([ "$HAS_PUSH_TOKEN" = "1" ] && echo true || echo false)" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/push.sh" <<'SH'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/data"
+          git add -A content
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --cached --quiet; then echo "Nothing to commit."; exit 0; fi
+          git commit -m "$1 [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin "$DATA_BRANCH" && git push origin "HEAD:$DATA_BRANCH" && exit 0
+            sleep $((i * 10))
+          done
+          exit 1
+          SH
+      - name: Warn if CONTENT_PUSH_TOKEN is not configured
+        if: env.DRY_RUN != '1' && env.CAN_COMMIT != 'true'
+        run: |
+          echo "::error::Org secret CONTENT_PUSH_TOKEN is required to commit articles to ${{ inputs.content_repo }}."
+          exit 1
+      - name: Write today's article and translations
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DAILY_WRITER_MODEL: ${{ vars.DAILY_WRITER_MODEL }}
+          DAILY_WRITER_THINKING_LEVEL: ${{ vars.DAILY_WRITER_THINKING_LEVEL }}
+          DAILY_PRICE_IN_PER_M: ${{ vars.DAILY_PRICE_IN_PER_M }}
+          DAILY_PRICE_OUT_PER_M: ${{ vars.DAILY_PRICE_OUT_PER_M }}
+        run: node engine/scripts/daily/write.mjs
+      - name: Check today's generated files
+        run: node engine/scripts/daily/check.mjs "$TODAY"
+      - name: Commit generated articles to shared archive
+        if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
+        run: bash "$RUNNER_TEMP/push.sh" "content(${{ github.event.repository.name }}): daily articles for $TODAY"
+      - name: Mark X and LinkedIn intents before posting
+        if: env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
+        env:
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+          X_ACCESS_TOKEN_JA: ${{ secrets.X_ACCESS_TOKEN_JA }}
+          X_ACCESS_SECRET_JA: ${{ secrets.X_ACCESS_SECRET_JA }}
+          X_ACCESS_TOKEN_KO: ${{ secrets.X_ACCESS_TOKEN_KO }}
+          X_ACCESS_SECRET_KO: ${{ secrets.X_ACCESS_SECRET_KO }}
+          LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+          LINKEDIN_PERSON_ID: ${{ secrets.LINKEDIN_PERSON_ID }}
+          LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
+        run: |
+          node engine/scripts/daily/publish.mjs intent
+          bash "$RUNNER_TEMP/push.sh" "content(${{ github.event.repository.name }}): posting markers for $TODAY"
+      - name: Publish to enabled channels
+        id: publish
+        continue-on-error: true
+        env:
+          DEVTO_API_KEY: ${{ secrets.DEVTO_API_KEY }}
+          QIITA_TOKEN: ${{ secrets.QIITA_TOKEN }}
+          HATENA_ID: ${{ secrets.HATENA_ID }}
+          HATENA_BLOG_ID: ${{ secrets.HATENA_BLOG_ID }}
+          HATENA_API_KEY: ${{ secrets.HATENA_API_KEY }}
+          CNBLOGS_USER: ${{ secrets.CNBLOGS_USER }}
+          CNBLOGS_TOKEN: ${{ secrets.CNBLOGS_TOKEN }}
+          BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
+          BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          BSKY_HANDLE_JA: ${{ secrets.BSKY_HANDLE_JA }}
+          BSKY_APP_PASSWORD_JA: ${{ secrets.BSKY_APP_PASSWORD_JA }}
+          MASTODON_URL: ${{ secrets.MASTODON_URL }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+          X_ACCESS_TOKEN_JA: ${{ secrets.X_ACCESS_TOKEN_JA }}
+          X_ACCESS_SECRET_JA: ${{ secrets.X_ACCESS_SECRET_JA }}
+          X_ACCESS_TOKEN_KO: ${{ secrets.X_ACCESS_TOKEN_KO }}
+          X_ACCESS_SECRET_KO: ${{ secrets.X_ACCESS_SECRET_KO }}
+          THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
+          LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+          LINKEDIN_PERSON_ID: ${{ secrets.LINKEDIN_PERSON_ID }}
+          LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
+          HASHNODE_ENABLED: ${{ secrets.HASHNODE_ENABLED }}
+          HASHNODE_PAT: ${{ secrets.HASHNODE_PAT }}
+          HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
+        run: node engine/scripts/daily/publish.mjs
+      - name: Weekly paste pack (Juejin, CSDN, Velog)
+        continue-on-error: true
+        run: node engine/scripts/daily/publish.mjs pastepack
+      - name: Commit posted URLs to shared archive
+        if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
+        run: bash "$RUNNER_TEMP/push.sh" "content(${{ github.event.repository.name }}): record posts for $TODAY"
+      - name: Fail if any channel post errored
+        if: steps.publish.outcome == 'failure'
+        run: |
+          echo "::error::Some channel posts failed; check the publish step log above."
+          exit 1
+
+  check-keys:
+    if: inputs.task == 'check-keys'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check org channel keys (read-only)
+        env:
+          DEVTO_API_KEY: ${{ secrets.DEVTO_API_KEY }}
+          QIITA_TOKEN: ${{ secrets.QIITA_TOKEN }}
+          HATENA_ID: ${{ secrets.HATENA_ID }}
+          HATENA_BLOG_ID: ${{ secrets.HATENA_BLOG_ID }}
+          HATENA_API_KEY: ${{ secrets.HATENA_API_KEY }}
+          CNBLOGS_USER: ${{ secrets.CNBLOGS_USER }}
+          CNBLOGS_TOKEN: ${{ secrets.CNBLOGS_TOKEN }}
+          BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
+          BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          BSKY_HANDLE_JA: ${{ secrets.BSKY_HANDLE_JA }}
+          BSKY_APP_PASSWORD_JA: ${{ secrets.BSKY_APP_PASSWORD_JA }}
+          MASTODON_URL: ${{ secrets.MASTODON_URL }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}
+          X_API_KEY: ${{ secrets.X_API_KEY }}
+          X_API_SECRET: ${{ secrets.X_API_SECRET }}
+          X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
+          X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
+          X_ACCESS_TOKEN_JA: ${{ secrets.X_ACCESS_TOKEN_JA }}
+          X_ACCESS_SECRET_JA: ${{ secrets.X_ACCESS_SECRET_JA }}
+          X_ACCESS_TOKEN_KO: ${{ secrets.X_ACCESS_TOKEN_KO }}
+          X_ACCESS_SECRET_KO: ${{ secrets.X_ACCESS_SECRET_KO }}
+          THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
+          LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+          LINKEDIN_PERSON_ID: ${{ secrets.LINKEDIN_PERSON_ID }}
+          LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
+          HASHNODE_ENABLED: ${{ secrets.HASHNODE_ENABLED }}
+          HASHNODE_PAT: ${{ secrets.HASHNODE_PAT }}
+          HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
+        run: node engine/scripts/daily/check-keys.mjs

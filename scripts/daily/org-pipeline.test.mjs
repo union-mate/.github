@@ -1,0 +1,146 @@
+// Offline tests for the union-mate org-level reusable blog engine & workflow contracts.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { loadProductConfig } from "./products.mjs";
+import { loadProductBundle } from "./bundle.mjs";
+import { checkDay } from "./check.mjs";
+import { itemText, writeIfChanged } from "./record.mjs";
+
+const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+function makeFixtureRepo(root, productId = "demo-board") {
+  const blogDir = join(root, "blog");
+  const factsDir = join(blogDir, "facts");
+  mkdirSync(factsDir, { recursive: true });
+  const cfgPath = join(blogDir, "product.json");
+  writeFileSync(cfgPath, JSON.stringify({
+    id: productId,
+    name: "Demo Board",
+    tagline: "a shared task board API for coding agents",
+    langs: ["en", "ja"],
+    codeMode: "rest-http",
+    apiBase: "https://projects.ai-no-te.io",
+    site: "https://dev-brain.ai-no-te.io",
+    ctaQuery: `?product=${productId}`,
+    requireLanguageGate: false,
+    forbidAIWord: true,
+    allowEnglishInvite: true,
+    factsDir: "facts",
+    topicsFile: "topics.json",
+    tags: { devto: ["agents", "api"], qiita: ["API"] },
+  }, null, 2));
+  writeFileSync(join(factsDir, "product.json"), JSON.stringify({
+    overview: { id: productId, name: "Demo Board", api_base: "https://projects.ai-no-te.io" },
+    statuses: ["backlog", "in_progress", "in_review", "done"],
+    priorities: ["urgent", "high", "medium", "low"],
+    headers: ["Authorization", "Idempotency-Key", "AINS-Workspace"],
+    features: { quickstart: { summary: "Create projects and items." } },
+  }, null, 2));
+  writeFileSync(join(factsDir, "prices.json"), JSON.stringify({ ops: { trk_read: 0.00005, trk_write: 0.001 } }));
+  writeFileSync(join(factsDir, "limits.json"), JSON.stringify({
+    lease: { default_seconds: 900, max_seconds: 86400 },
+    error_codes: ["invalid_request", "forbidden", "conflict"],
+  }));
+  writeFileSync(join(factsDir, "openapi.custom.json"), JSON.stringify({
+    openapi: "3.0.3",
+    paths: {
+      "/tracker/v1/projects": {
+        post: { operationId: "create_project", summary: "Create project", responses: { "201": {} } },
+      },
+      "/tracker/v1/items": {
+        get: { operationId: "list_items", summary: "List items", parameters: [{ name: "status", in: "query" }], responses: { "200": {} } },
+      },
+    },
+    components: {
+      schemas: {
+        NewProject: { properties: { key: { type: "string" }, name: { type: "string" } } },
+        Item: { properties: { id: { type: "string" }, status: { type: "string", enum: ["backlog", "in_progress", "in_review", "done"] } } },
+      },
+    },
+  }));
+  writeFileSync(join(blogDir, "topics.json"), JSON.stringify({
+    topics: [{
+      id: "demo-quickstart",
+      use_case: "getting-started",
+      label: "Quickstart",
+      angle_title: "Create your first shared board",
+      angle: "Create a project and list items.",
+      endpoints: ["POST /tracker/v1/projects", "GET /tracker/v1/items"],
+      facts: ["product#", "product#quickstart", "limits#lease"],
+    }],
+  }, null, 2));
+  return cfgPath;
+}
+
+test("loads arbitrary product config dynamically and discovers openapi*.json without hardcoding", () => {
+  const dir = mkdtempSync(join(tmpdir(), "org-blog-cfg-"));
+  try {
+    const cfgPath = makeFixtureRepo(dir, "custom-topic");
+    const prod = loadProductConfig(cfgPath);
+    assert.equal(prod.id, "custom-topic");
+    assert.equal(prod.forbidAIWord, true);
+    assert.equal(prod.ctaUrl("first-post"), "https://dev-brain.ai-no-te.io/?product=custom-topic&ref=blog-first-post");
+    const bundle = loadProductBundle(dir, prod);
+    assert.equal(bundle.endpointOk("POST", "/tracker/v1/projects"), true);
+    assert.equal(bundle.endpointOk("GET", "/tracker/v1/items"), true);
+    assert.equal(bundle.fields.has("in_review"), true);
+    assert.equal(bundle.numberOk("900"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("multi-repo write.mjs dry-run works with BLOG_CONFIG and cleanly skips days already owned by another product", () => {
+  const dir = mkdtempSync(join(tmpdir(), "org-blog-run-"));
+  try {
+    const repoA = join(dir, "repo-a");
+    const contentDir = join(dir, "content");
+    mkdirSync(join(contentDir, "daily"), { recursive: true });
+    writeFileSync(join(contentDir, "language_state.json"), JSON.stringify({ languages: { en: { state: "passed" }, ja: { state: "passed" } } }));
+    const cfgA = makeFixtureRepo(repoA, "product-a");
+
+    // 1. Dry run on an open day picks the caller repo's own topic
+    const r1 = spawnSync(process.execPath, [join(ENGINE, "scripts/daily/write.mjs")], {
+      env: { PATH: process.env.PATH, DRY_RUN: "1", BLOG_CONFIG: cfgA, BLOG_SOURCE_REPO: repoA, CONTENT_DIR: contentDir, TODAY: "2026-12-28" },
+      encoding: "utf8",
+    });
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.match(r1.stdout, /Dry run: 2026-12-28 \[product-a\], topic demo-quickstart/);
+
+    // 2. If another product already wrote that day, write.mjs skips cleanly without overwriting
+    const existingFile = join(contentDir, "daily", "2026-12-28", "en.md");
+    writeIfChanged(existingFile, itemText({
+      title: "Other product post", description: "Already written", slug: "other-post",
+      lang: "en", date: "2026-12-28", topic: "other-topic", product: "other-product",
+    }, "Existing article body."));
+    const r2 = spawnSync(process.execPath, [join(ENGINE, "scripts/daily/write.mjs")], {
+      env: { PATH: process.env.PATH, DRY_RUN: "1", BLOG_CONFIG: cfgA, BLOG_SOURCE_REPO: repoA, CONTENT_DIR: contentDir, TODAY: "2026-12-28" },
+      encoding: "utf8",
+    });
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(r2.stdout, /already written by product "other-product"; skipping "product-a"/);
+
+    // 3. checkDay scoped by productId skips other products cleanly
+    const prod = loadProductConfig(cfgA);
+    const checked = checkDay({ contentDir, date: "2026-12-28", bundle: loadProductBundle(repoA, prod), productId: "product-a", dryRun: true });
+    assert.equal(checked.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reusable workflow files exist, use workflow_call, and contain zero hardcoded secrets", () => {
+  const sdkWf = readFileSync(join(ENGINE, ".github/workflows/publish-sdk.yml"), "utf8");
+  const artWf = readFileSync(join(ENGINE, ".github/workflows/publish-articles.yml"), "utf8");
+  assert.match(sdkWf, /workflow_call:/);
+  assert.match(sdkWf, /secrets\.NPM_TOKEN/);
+  assert.match(artWf, /workflow_call:/);
+  assert.match(artWf, /BLOG_CONFIG:/);
+  assert.match(artWf, /union-mate\/ains-blog-content/);
+  assert.doesNotMatch(sdkWf + artWf, /ainsb_(live|test)_|npm_[A-Za-z0-9]{10}|AIza[0-9A-Za-z_-]{20}/);
+});
