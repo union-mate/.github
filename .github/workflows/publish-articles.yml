@@ -55,6 +55,7 @@ jobs:
   daily:
     if: inputs.task == 'daily'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     concurrency:
       group: union-mate-articles-${{ inputs.content_repo }}
       cancel-in-progress: false
@@ -65,19 +66,23 @@ jobs:
       BLOG_CONFIG: ${{ github.workspace }}/source/${{ inputs.config_path }}
       BLOG_SOURCE_REPO: ${{ github.workspace }}/source
       CONTENT_DIR: ${{ github.workspace }}/data/content
+      CONTENT_REPO: ${{ inputs.content_repo }}
       DATA_BRANCH: ${{ inputs.content_branch }}
+      CALLER_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout caller product repository
         uses: actions/checkout@v4
         with:
           path: source
+          persist-credentials: false
       - name: Checkout org blog engine
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.engine_repo }}
           ref: ${{ inputs.engine_ref }}
           path: engine
+          persist-credentials: false
       - name: Checkout shared blog content archive
         uses: actions/checkout@v4
         with:
@@ -127,7 +132,7 @@ jobs:
       - name: Warn if push credentials are not configured
         if: env.DRY_RUN != '1' && env.CAN_COMMIT != 'true'
         run: |
-          echo "::error::Set CONTENT_DEPLOY_KEY (write deploy key) or CONTENT_PUSH_TOKEN (PAT) to commit articles to ${{ inputs.content_repo }}."
+          echo "::error::Set CONTENT_DEPLOY_KEY (write deploy key) or CONTENT_PUSH_TOKEN (PAT) to commit articles to ${CONTENT_REPO}."
           exit 1
       - name: Write today's article and translations
         env:
@@ -142,7 +147,7 @@ jobs:
       - name: Commit generated articles to shared archive
         if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
         run: |
-          bash "$RUNNER_TEMP/push.sh" "content(${{ github.repository }}): daily articles for $TODAY"
+          bash "$RUNNER_TEMP/push.sh" "content(${CALLER_REPO}): daily articles for $TODAY"
       - name: Mark X and LinkedIn intents before posting
         if: env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
         env:
@@ -159,7 +164,7 @@ jobs:
           LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
         run: |
           node engine/scripts/daily/publish.mjs intent
-          bash "$RUNNER_TEMP/push.sh" "content(${{ github.repository }}): posting markers for $TODAY"
+          bash "$RUNNER_TEMP/push.sh" "content(${CALLER_REPO}): posting markers for $TODAY"
       - name: Publish to enabled channels
         id: publish
         continue-on-error: true
@@ -189,7 +194,7 @@ jobs:
           LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
           LINKEDIN_PERSON_ID: ${{ secrets.LINKEDIN_PERSON_ID }}
           LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
-          HASHNODE_ENABLED: ${{ secrets.HASHNODE_ENABLED }}
+          HASHNODE_ENABLED: ${{ vars.HASHNODE_ENABLED || secrets.HASHNODE_ENABLED }}
           HASHNODE_PAT: ${{ secrets.HASHNODE_PAT }}
           HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
         run: node engine/scripts/daily/publish.mjs
@@ -199,7 +204,7 @@ jobs:
       - name: Commit posted URLs to shared archive
         if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
         run: |
-          bash "$RUNNER_TEMP/push.sh" "content(${{ github.repository }}): record posts for $TODAY"
+          bash "$RUNNER_TEMP/push.sh" "content(${CALLER_REPO}): record posts for $TODAY"
       - name: Fail if any channel post errored
         if: steps.publish.outcome == 'failure'
         run: |
@@ -209,12 +214,15 @@ jobs:
   check-keys:
     if: inputs.task == 'check-keys'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ inputs.engine_repo }}
           ref: ${{ inputs.engine_ref }}
           path: engine
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -245,7 +253,7 @@ jobs:
           LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
           LINKEDIN_PERSON_ID: ${{ secrets.LINKEDIN_PERSON_ID }}
           LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
-          HASHNODE_ENABLED: ${{ secrets.HASHNODE_ENABLED }}
+          HASHNODE_ENABLED: ${{ vars.HASHNODE_ENABLED || secrets.HASHNODE_ENABLED }}
           HASHNODE_PAT: ${{ secrets.HASHNODE_PAT }}
           HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
         run: node engine/scripts/daily/check-keys.mjs

@@ -455,7 +455,7 @@ export function checkSocial({ channel, lang, text, core, url }, { bundle, record
   text = forCheck(text);
   for (const w of spelledNumbersIn(text, lang)) reasons.push(`number spelled out: ${w}`);
   for (const w of bannedIn(text, { lang, product, checkAIWord: false })) reasons.push(`banned word: ${w}`);
-  if (product.forbidAIWord) for (const w of aiWordHits(forCheck(core ?? text), lang)) reasons.push(`banned word: ${w}`);
+  if (product.forbidAIWord) for (const w of aiWordHits(forCheck(core ?? text), lang, product)) reasons.push(`banned word: ${w}`);
   for (const w of languageClaimsIn(text)) reasons.push(`language claim: ${w}`);
   for (const p of factProblems(text, bundle)) reasons.push(p);
   for (const p of linkProblems(text, product)) reasons.push(p);

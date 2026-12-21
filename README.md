@@ -1,10 +1,10 @@
-# union-mate Organization Workflows
+# union-mate Reusable Workflows
 
-Shared, zero-hardcoding reusable GitHub Actions workflows for every product repository in the `union-mate` organization.
+Shared, zero-hardcoding reusable GitHub Actions workflows for every product repository under `union-mate`.
 
 ## 1. Reusable SDK Publisher (`.github/workflows/publish-sdk.yml`)
 
-Publishes TypeScript/JS npm packages, embed npm packages, and verifies/builds Python wheels + sdists for PyPI Trusted Publishing. Package names and versions are read dynamically from `package.json` and `pyproject.toml`.
+Publishes TypeScript/JS npm packages, embed npm packages, and builds/tests/twine-checks Python wheels & sdists for caller-repo PyPI OIDC Trusted Publishing. Package names and versions are read dynamically from `package.json` and `pyproject.toml`.
 
 ```yaml
 name: Publish SDKs
@@ -12,8 +12,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
 jobs:
-  sdk:
+  publish:
     uses: union-mate/.github/.github/workflows/publish-sdk.yml@main
     with:
       npm_dir: ts
@@ -24,56 +27,87 @@ jobs:
 
   # PyPI Trusted Publishing requires pypa/gh-action-pypi-publish in the caller repo workflow
   publish-pypi:
-    needs: sdk
+    needs: publish
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       id-token: write
+      contents: read
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: python-dist
-          path: dist
+          path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+          skip-existing: true
 ```
 
 ## 2. Reusable Multi-Repo Daily Blog Publisher (`.github/workflows/publish-articles.yml`)
 
-Any topic/product repository throws articles into the shared `union-mate/ains-blog-content` archive and posts to enabled channels under shared weekly rate caps.
+Any service/product repository publishes verified developer tutorials into the shared [`union-mate/ains-blog-content`](https://github.com/union-mate/ains-blog-content) archive and posts to enabled external channels under shared weekly rate caps.
 
-Each caller repo only provides:
-- `blog/product.json` (product id, name, tagline, languages, `forbidAIWord`, CTA query, channel tags)
-- `blog/facts/` (`product.json`, `prices.json`, `limits.json`, `openapi*.json`)
-- `blog/topics.json` (topic bank)
-- A thin caller workflow:
+### How to add a brand-new service repo to the blog pipeline
 
-```yaml
-name: Daily Articles
-on:
-  schedule:
-    - cron: "10 0 * * 1,4"   # pick non-overlapping UTC days per topic repo
-  workflow_dispatch:
-    inputs:
-      dry_run: { type: boolean, default: true }
-      day: { type: string, default: "" }
-jobs:
-  articles:
-    uses: union-mate/.github/.github/workflows/publish-articles.yml@main
-    with:
-      config_path: blog/product.json
-      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-      day: ${{ github.event_name == 'workflow_dispatch' && inputs.day || '' }}
-    secrets: inherit
-```
-
-## Organization Secrets Required
-
-Configure once at **Organization → Settings → Secrets and variables → Actions** (scoped to participating repositories):
-
-| Secret | Purpose |
-|---|---|
-| `NPM_TOKEN` | npm Granular Access Token with publish permission (PyPI uses OIDC Trusted Publishing — no token needed) |
-| `CONTENT_PUSH_TOKEN` | Fine-grained PAT with `Contents: Read and write` scoped **only** to `union-mate/ains-blog-content` |
-| `GEMINI_API_KEY` | Automated article writer & back-translation checker |
-| `DEVTO_API_KEY`, `QIITA_TOKEN`, `BSKY_HANDLE`, `BSKY_APP_PASSWORD`, `BSKY_HANDLE_JA`, `BSKY_APP_PASSWORD_JA`, `MASTODON_URL`, `MASTODON_TOKEN` (plus optional `X_*`, `LINKEDIN_*`, `HATENA_*`, `HASHNODE_*`, `CNBLOGS_*`, `THREADS_TOKEN`) | Channel publishers (only channels with secrets present are active) |
+1. **Create `blog/` inside the new service repo:**
+   - `blog/product.json` — product metadata:
+     ```json
+     {
+       "id": "my-service",
+       "name": "My Service",
+       "tagline": "one-line description of what the API does",
+       "langs": ["en", "ja"],
+       "codeMode": "rest-http",
+       "apiBase": "https://api.my-service.ai-no-te.io",
+       "apiKeyEnv": "MY_SERVICE_API_KEY",
+       "site": "https://dev-brain.ai-no-te.io",
+       "ctaPath": "/",
+       "ctaQuery": "?product=my-service",
+       "requireLanguageGate": false,
+       "forbidAIWord": true,
+       "allowEnglishInvite": true,
+       "factsDir": "facts",
+       "topicsFile": "topics.json",
+       "tags": {
+         "devto": ["api", "developers"],
+         "qiita": ["API", "開発効率化"],
+         "hatena": ["API"]
+       }
+     }
+     ```
+   - `blog/facts/` — 4 verified JSON files: `product.json`, `prices.json`, `limits.json`, and `openapi.<name>.json` (any `openapi*.json` filename is auto-discovered).
+   - `blog/topics.json` — `{ "topics": [...] }` referencing verified endpoints and fact keys.
+2. **Add `.github/workflows/articles.yml`** in the new repo with a **non-overlapping UTC day-of-week schedule** (current layout: `ains-project-mate-sdk` runs Mon/Thu `10 0 * * 1,4`; pick unused days such as Wed/Sat `10 0 * * 3,6`):
+   ```yaml
+   name: My Service Articles
+   on:
+     schedule:
+       - cron: "10 0 * * 3,6"
+     workflow_dispatch:
+       inputs:
+         task: { type: choice, default: daily, options: [daily, check-keys] }
+         dry_run: { type: boolean, default: true }
+         day: { type: string, default: "" }
+   permissions:
+     contents: read
+   jobs:
+     articles:
+       uses: union-mate/.github/.github/workflows/publish-articles.yml@main
+       with:
+         config_path: blog/product.json
+         content_repo: union-mate/ains-blog-content
+         content_branch: main
+         task: ${{ inputs.task || 'daily' }}
+         dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+         day: ${{ github.event_name == 'workflow_dispatch' && inputs.day || '' }}
+       secrets: inherit
+   ```
+3. **Grant secrets to the new repo** (per-repo under a User account, or org-wide if under a GitHub Organization):
+   - `GEMINI_API_KEY` (article writer)
+   - `CONTENT_DEPLOY_KEY` (write-enabled SSH deploy key registered on `union-mate/ains-blog-content`) **or** `CONTENT_PUSH_TOKEN` (fine-grained PAT scoped only to `union-mate/ains-blog-content`)
+   - Any external channel secrets you want enabled (`DEVTO_API_KEY`, `QIITA_TOKEN`, `BSKY_*`, `MASTODON_*`, etc.)
+4. **Register the product ID in `ains-brain-console` (`shared/products.json`):**
+   - `site/plugins/blog/posts.mjs` validates `product` front matter against `shared/products.json` (`console.param`) so every blog article's `Start free` CTA links to `?product=<id>`. Add your new service entry to `shared/products.json` before `ops/daily-site.sh` syncs its articles to `dev-brain.ai-no-te.io/blog/`.
+5. **Test safely before waiting for cron:**
+   - Run **Actions → My Service Articles → Run workflow** with `dry_run: true` first to verify facts, topic selection, and SSH checkout cleanly.

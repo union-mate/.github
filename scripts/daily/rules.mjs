@@ -38,8 +38,8 @@ export const PROJECT_MATE_EXTRA_RULE = [
 
 const NO_AI_CASE_SENSITIVE = [/(?<![A-Za-z0-9])(?:AI|A\.I\.)(?![A-Za-z0-9])/u, s("人工知能")];
 const NO_AI_CASE_INSENSITIVE = [aw("ai"), aw("a\\.i\\.")];
-/** Exact lowercase hosts of ours (no wildcard subdomains, no case-insensitive match) that legitimately contain "ai-no-te". */
-const OUR_DOMAIN_RE = /(?<![A-Za-z0-9.-])(?:(?:dev-brain|projects)\.)?ai-no-te\.io(?![A-Za-z0-9-])/g;
+/** Exact lowercase hosts of ours (no case-insensitive match) that legitimately contain "ai-no-te". */
+const OUR_DOMAIN_RE = /(?<![A-Za-z0-9.-])(?:[a-z0-9-]+\.)*ai-no-te\.io(?![A-Za-z0-9-])/g;
 
 /** Superlatives, in each language. */
 export const SUPERLATIVES = [
@@ -95,8 +95,15 @@ const hits = (list, text) => list.filter((re) => re.test(text)).map((re) => text
 
 /** Matches of "AI" / "A.I." / "人工知能" in buyer-facing copy, ignoring our exact lowercase ai-no-te.io hosts.
  *  Case-insensitive "ai" runs on non-French languages (en, ja, etc.); French keeps case-sensitive "AI" to avoid "j'ai". */
-export function aiWordHits(text, lang) {
-  const t = forCheck(text).replace(OUR_DOMAIN_RE, " ");
+export function aiWordHits(text, lang, product) {
+  let t = forCheck(text).replace(OUR_DOMAIN_RE, " ");
+  for (const raw of [product?.apiBase, product?.site]) {
+    if (!raw) continue;
+    try {
+      const host = new URL(raw).hostname.toLowerCase();
+      t = t.replaceAll(host, " ");
+    } catch { /* ignore */ }
+  }
   const list = lang === "fr" ? NO_AI_CASE_SENSITIVE : [...NO_AI_CASE_SENSITIVE, ...NO_AI_CASE_INSENSITIVE];
   return [...new Set(hits(list, t))];
 }
@@ -107,7 +114,7 @@ export function bannedIn(text, { lang, product, checkAIWord = true } = {}) {
   const out = [...hits(words, t), ...hits(SUPERLATIVES, t)];
   if (product?.forbidAIWord) {
     out.push(...hits(PROJECT_MATE_EXTRA_RULE, t));
-    if (checkAIWord) out.push(...aiWordHits(t, lang));
+    if (checkAIWord) out.push(...aiWordHits(t, lang, product));
   }
   return [...new Set(out)];
 }
@@ -116,4 +123,9 @@ export const spelledNumbersIn = (text, lang) => [...new Set(hits(SPELLED[lang] ?
 /** The banned words, for the writer's instructions (it is told to avoid them; the checks decide). */
 export const BANNED_EXAMPLES = "model, prompt, モデル, プロンプト, 模型, 提示词, 提示, 모델, 프롬프트, modelo, Modell, Prompt, modèle, invite, benchmark, engine, LLM, any company or product name other than AINS Brain, and superlatives (best, fastest, leading, perfect, 最高, 最好, 최고, el mejor, der beste, le meilleur...)";
 export const PROJECT_MATE_BANNED_EXAMPLES = "AI, A.I., 人工知能, 生成AI, AIエージェント, model, prompt, モデル, プロンプト, benchmark, engine, LLM, score, layer, graph, embedding, vector, 埋め込み (use 組み込み or アプリ内ボード instead), グラフ (use 依存関係マップ instead), レイヤー, スコア, ベクトル, Gitea, Forgejo, SQLite, Litestream, any company, vendor or product name other than Project Mate, and superlatives (best, fastest, leading, perfect, 最高, 最速, 完璧...)";
-export const bannedExamplesFor = (product) => (product?.forbidAIWord ? PROJECT_MATE_BANNED_EXAMPLES : BANNED_EXAMPLES);
+export const bannedExamplesFor = (product) => {
+  const name = product?.name ?? "AINS Brain";
+  return product?.forbidAIWord
+    ? PROJECT_MATE_BANNED_EXAMPLES.replace("other than Project Mate", `other than ${name}`)
+    : BANNED_EXAMPLES.replace("other than AINS Brain", `other than ${name}`);
+};
