@@ -1,0 +1,143 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  escapeGoModulePath,
+  formatServiceSummary,
+  parseDirSpecs,
+  parseGovulncheckStream,
+  parseJsonStream,
+  pickGoUpgrade,
+} from "./service-upgrade.mjs";
+
+const DAY = 86_400_000;
+const NOW = Date.parse("2026-12-21T00:00:00Z");
+
+test("escapeGoModulePath encodes uppercase letters per Go module proxy spec", () => {
+  assert.equal(escapeGoModulePath("github.com/Azure/azure-sdk-for-go"), "github.com/!azure/azure-sdk-for-go");
+  assert.equal(escapeGoModulePath("cloud.google.com/go/firestore"), "cloud.google.com/go/firestore");
+});
+
+test("parseJsonStream parses multi-line concatenated JSON objects including braces in strings", () => {
+  const raw = `
+{
+  "Path": "example.com/a",
+  "Summary": "contains {braces} and \\"quotes\\""
+}
+{
+  "Path": "example.com/b",
+  "Version": "v1.2.3"
+}
+`;
+  const parsed = parseJsonStream(raw);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].Path, "example.com/a");
+  assert.equal(parsed[0].Summary, 'contains {braces} and "quotes"');
+  assert.equal(parsed[1].Version, "v1.2.3");
+});
+
+test("parseGovulncheckStream extracts reachable findings and deduplicates by OSV + module", () => {
+  const raw = `
+{"osv":{"id":"GO-2026-1234","summary":"HTTP smuggling in x/net"}}
+{"finding":{"osv":"GO-2026-1234","fixed_version":"v0.66.0","trace":[{"module":"golang.org/x/net","version":"v0.65.0"}]}}
+{"finding":{"osv":"GO-2026-1234","fixed_version":"v0.66.0","trace":[{"module":"golang.org/x/net","version":"v0.65.0"}]}}
+{"osv":{"id":"GO-2026-9999","summary":"crypto/tls issue"}}
+{"finding":{"osv":"GO-2026-9999","fixed_version":"go1.26.13","trace":[{"module":"stdlib","version":"go1.26.12"}]}}
+`;
+  const res = parseGovulncheckStream(raw);
+  assert.equal(res.findings.length, 2);
+  assert.deepEqual([...res.vulnModules].sort(), ["golang.org/x/net", "stdlib"]);
+  assert.equal(res.findings[0].fixedVersion, "v0.66.0");
+  assert.equal(res.findings[1].module, "stdlib");
+});
+
+test("pickGoUpgrade enforces 5-day cooldown, skips indirect/prerelease/replace on routine runs", () => {
+  const oldTime = new Date(NOW - 7 * DAY).toISOString();
+  const freshTime = new Date(NOW - 1 * DAY).toISOString();
+
+  // Direct, older than 5 days -> upgrade
+  assert.deepEqual(
+    pickGoUpgrade(
+      { Path: "google.golang.org/grpc", Version: "v1.86.0", Update: { Version: "v1.86.2", Time: oldTime } },
+      { nowMs: NOW, cooldownDays: 5 },
+    ),
+    { path: "google.golang.org/grpc", from: "v1.86.0", to: "v1.86.2", indirect: false, security: false },
+  );
+
+  // Direct, fresher than 5 days -> blocked by cooldown
+  assert.equal(
+    pickGoUpgrade(
+      { Path: "google.golang.org/grpc", Version: "v1.86.0", Update: { Version: "v1.86.2", Time: freshTime } },
+      { nowMs: NOW, cooldownDays: 5 },
+    ),
+    null,
+  );
+
+  // Indirect on routine run -> skipped
+  assert.equal(
+    pickGoUpgrade(
+      { Path: "golang.org/x/net", Version: "v0.65.0", Indirect: true, Update: { Version: "v0.66.0", Time: oldTime } },
+      { nowMs: NOW, cooldownDays: 5 },
+    ),
+    null,
+  );
+
+  // Prerelease -> skipped on routine run
+  assert.equal(
+    pickGoUpgrade(
+      { Path: "example.com/lib", Version: "v1.0.0", Update: { Version: "v1.1.0-rc.1", Time: oldTime } },
+      { nowMs: NOW, cooldownDays: 5 },
+    ),
+    null,
+  );
+
+  // Replaced module -> never touched
+  assert.equal(
+    pickGoUpgrade(
+      { Path: "example.com/lib", Version: "v1.0.0", Replace: { Path: "../lib" }, Update: { Version: "v1.1.0", Time: oldTime } },
+      { nowMs: NOW, cooldownDays: 5 },
+    ),
+    null,
+  );
+});
+
+test("pickGoUpgrade bypasses cooldown immediately and includes indirect modules on securityFix", () => {
+  const freshTime = new Date(NOW - 1 * DAY).toISOString();
+  assert.deepEqual(
+    pickGoUpgrade(
+      { Path: "golang.org/x/net", Version: "v0.65.0", Indirect: true, Update: { Version: "v0.66.0", Time: freshTime } },
+      { nowMs: NOW, cooldownDays: 5, securityFix: true },
+    ),
+    { path: "golang.org/x/net", from: "v0.65.0", to: "v0.66.0", indirect: true, security: true },
+  );
+});
+
+test("parseDirSpecs parses multiline/comma specs and preserves colon inside script names like test:unit", () => {
+  const raw = `
+    # Console packages
+    portal:typecheck+test+build
+    portal/functions:build+test:unit
+    site:build+test
+  `;
+  assert.deepEqual(parseDirSpecs(raw), [
+    { dir: "portal", scripts: ["typecheck", "test", "build"] },
+    { dir: "portal/functions", scripts: ["build", "test:unit"] },
+    { dir: "site", scripts: ["build", "test"] },
+  ]);
+  assert.deepEqual(parseDirSpecs("."), [{ dir: ".", scripts: null }]);
+});
+
+test("formatServiceSummary includes staging checklist on live changes and surfaces remaining advisories", () => {
+  const live = formatServiceSummary({
+    changes: ["go: google.golang.org/grpc v1.86.0 -> v1.86.2 (direct)"],
+    remaining: ["go: GO-2026-9999 in stdlib (fix: go1.26.13)"],
+    cooldownDays: 5,
+    dryRun: false,
+  });
+  assert.match(live, /### Dependency & Security Updates/);
+  assert.match(live, /### Remaining Advisories/);
+  assert.match(live, /deploy to \*\*staging\*\* first/);
+
+  const dry = formatServiceSummary({ changes: [], remaining: [], cooldownDays: 5, dryRun: true });
+  assert.match(dry, /All dependencies are up to date/);
+  assert.doesNotMatch(dry, /Deployment Checklist/);
+});

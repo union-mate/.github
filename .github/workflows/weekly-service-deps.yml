@@ -1,0 +1,156 @@
+name: Org Reusable Weekly Service Dependency & Security Upgrader
+
+# Callable from any union-mate production service repository (Go and/or Node/TS):
+#   - Normal updates enforce a 5-day supply-chain cooldown (default cooldown_days: 5).
+#   - Active security advisories (govulncheck / npm audit) bypass cooldown immediately.
+#   - Runs full verification gates (`go vet` + `go test -race ./...` + `govulncheck`, and
+#     configured Node typecheck/build/test + runtime `npm audit --omit=dev`).
+#   - Production safety: ALWAYS opens/updates a PR (`chore/weekly-deps`) targeting the
+#     repository's default branch. NEVER pushes straight to default branch or deploys.
+
+on:
+  workflow_call:
+    inputs:
+      go_dirs:
+        description: "Comma- or newline-separated Go module directories (empty to skip)"
+        type: string
+        default: ""
+      node_dirs:
+        description: "Comma- or newline-separated Node/TS dirs, optionally `dir:script1+script2` (empty to skip)"
+        type: string
+        default: ""
+      go_version:
+        description: "Explicit Go version (leave empty to auto-read go_version_file)"
+        type: string
+        default: ""
+      go_version_file:
+        description: "Path to go.mod relative to caller repo root when go_version is empty"
+        type: string
+        default: "go.mod"
+      go_test_args:
+        description: "Whitespace-separated arguments passed to `go test`"
+        type: string
+        default: "-race ./..."
+      node_version:
+        description: "Node.js version"
+        type: string
+        default: "24"
+      cooldown_days:
+        description: "Minimum age in days before non-security updates are applied"
+        type: number
+        default: 5
+      dry_run:
+        description: "Check, test, and audit without committing or opening/updating PRs"
+        type: boolean
+        default: false
+      pr_branch:
+        description: "Branch name for weekly upgrade PRs"
+        type: string
+        default: "chore/weekly-deps"
+      engine_repo:
+        description: "Repository holding scripts/deps/service-upgrade.mjs"
+        type: string
+        default: "union-mate/.github"
+      engine_ref:
+        description: "Ref of engine_repo"
+        type: string
+        default: "main"
+
+jobs:
+  weekly-service-deps:
+    name: Weekly service dependency & security upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: weekly-service-deps-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v7
+        with:
+          path: repo
+      - name: Checkout org upgrade engine
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node_version }}
+      - name: Setup Go (explicit version)
+        if: inputs.go_dirs != '' && inputs.go_version != ''
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ inputs.go_version }}
+          cache: true
+          cache-dependency-path: repo/**/go.sum
+      - name: Setup Go (from go.mod)
+        if: inputs.go_dirs != '' && inputs.go_version == ''
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: repo/${{ inputs.go_version_file }}
+          cache: true
+          cache-dependency-path: repo/**/go.sum
+      - name: Install govulncheck
+        if: inputs.go_dirs != ''
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Test upgrade engine (offline)
+        working-directory: engine
+        run: node --test "scripts/deps/*.test.mjs"
+      - name: Check, upgrade, test & audit service dependencies
+        id: upgrade
+        working-directory: repo
+        env:
+          GO_DIRS: ${{ inputs.go_dirs }}
+          NODE_DIRS: ${{ inputs.node_dirs }}
+          GO_TEST_ARGS: ${{ inputs.go_test_args }}
+          COOLDOWN_DAYS: ${{ inputs.cooldown_days }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: node "$GITHUB_WORKSPACE/engine/scripts/deps/service-upgrade.mjs"
+      - name: Write workflow job summary
+        env:
+          SUMMARY: ${{ steps.upgrade.outputs.summary }}
+        run: |
+          printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+      - name: Open or update pull request (never pushes to default branch)
+        if: "!inputs.dry_run && steps.upgrade.outputs.any_changed == 'true'"
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BRANCH: ${{ inputs.pr_branch }}
+          BASE_BRANCH: ${{ github.ref_name }}
+          HAS_SEC: ${{ steps.upgrade.outputs.has_security_fixes }}
+          SUMMARY: ${{ steps.upgrade.outputs.summary }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "${PR_BRANCH}"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          if [ "${HAS_SEC}" = "true" ]; then
+            TITLE="chore(security): weekly dependency & security upgrades"
+          else
+            TITLE="chore(deps): weekly dependency upgrades"
+          fi
+          git commit -m "${TITLE}"
+          git push --force-with-lease origin "${PR_BRANCH}"
+          if gh pr view "${PR_BRANCH}" >/dev/null 2>&1; then
+            gh pr edit "${PR_BRANCH}" --title "${TITLE}" --body "${SUMMARY}"
+          else
+            gh pr create --base "${BASE_BRANCH}" --head "${PR_BRANCH}" \
+              --title "${TITLE}" --body "${SUMMARY}"
+          fi

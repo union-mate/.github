@@ -112,9 +112,38 @@ Any service/product repository publishes verified developer tutorials into the s
 5. **Test safely before waiting for cron:**
    - Run **Actions → My Service Articles → Run workflow** with `dry_run: true` first to verify facts, topic selection, and SSH checkout cleanly.
 
-## 3. Reusable Weekly Dependency & Security Upgrader (`.github/workflows/weekly-deps.yml`)
+## 3. Reusable Weekly Dependency & Security Upgrader for SDKs (`.github/workflows/weekly-deps.yml`)
 
-Automated weekly dependency & security upgrade engine with supply-chain guardrails:
+Automated weekly dependency & security upgrade engine for published SDK repositories:
 - **5-day cooldown** (`cooldown_days: 5`) on normal updates so brand-new compromised releases are never auto-ingested.
 - **Immediate security bypass:** active advisories detected by `npm audit` / `pip-audit` bypass the cooldown immediately.
 - **Dev vs. Runtime split:** devDependency-only updates open/update a PR on `chore/weekly-deps` (never spamming empty releases); runtime/security updates run full typecheck + unit tests + build + `npm audit --omit=dev` / `pip-audit`, bump the patch version (`version_bump: patch`), commit to `main`, publish updated npm packages with `--provenance`, and emit `outputs.publish_python == 'true'` + `python-dist-deps` for caller PyPI Trusted Publishing inside `publish.yml`.
+
+## 4. Reusable Weekly Dependency & Security Upgrader for Production Services (`.github/workflows/weekly-service-deps.yml`)
+
+Org-wide weekly dependency & security upgrade workflow for Go and Node/TS production service repositories (`ains-tracker-svc`, `ains-brain-gateway`, `ains-brain-billing`, `ains-brain-console`, and any future service repo):
+- **5-day supply-chain cooldown** (`cooldown_days: 5`) on routine updates (`go list -m -u -json all` + Go module proxy timestamps / npm registry publish timestamps).
+- **Immediate 0-day security bypass:** reachable advisories detected by `govulncheck` or `npm audit` bypass the cooldown immediately (including indirect Go modules and exact-pinned npm packages).
+- **Full verification gates:** runs `go vet ./...` + `go test -race ./...` + post-upgrade `govulncheck ./...` for Go services, and configured `typecheck` / `build` / `test` scripts + `npm audit --omit=dev` for Node/TS services.
+- **PR-only production safety:** **NEVER** pushes directly to the default branch and **NEVER** auto-deploys production. Opens or updates a single PR on `chore/weekly-deps` with a staging-first deployment checklist.
+
+```yaml
+name: Weekly Dependency & Security Upgrades
+on:
+  schedule:
+    - cron: "30 2 * * 0"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  weekly-deps:
+    uses: union-mate/.github/.github/workflows/weekly-service-deps.yml@main
+    with:
+      go_dirs: "." # or node_dirs: "portal:typecheck+test+build\nportal/functions:build+test:unit\nsite:build+test"
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+```
