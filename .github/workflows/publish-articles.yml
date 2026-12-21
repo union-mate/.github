@@ -84,6 +84,7 @@ jobs:
           repository: ${{ inputs.content_repo }}
           ref: ${{ inputs.content_branch }}
           path: data
+          ssh-key: ${{ secrets.CONTENT_DEPLOY_KEY }}
           token: ${{ secrets.CONTENT_PUSH_TOKEN || github.token }}
       - uses: actions/setup-node@v4
         with:
@@ -96,7 +97,7 @@ jobs:
       - name: Configure UTC date and push helper
         env:
           DAY_INPUT: ${{ inputs.day }}
-          HAS_PUSH_TOKEN: ${{ secrets.CONTENT_PUSH_TOKEN != '' && '1' || '0' }}
+          HAS_PUSH_TOKEN: ${{ (secrets.CONTENT_DEPLOY_KEY != '' || secrets.CONTENT_PUSH_TOKEN != '') && '1' || '0' }}
         run: |
           DAY="$DAY_INPUT"
           NOW="$(date -u +%F)"
@@ -123,10 +124,10 @@ jobs:
           done
           exit 1
           SH
-      - name: Warn if CONTENT_PUSH_TOKEN is not configured
+      - name: Warn if push credentials are not configured
         if: env.DRY_RUN != '1' && env.CAN_COMMIT != 'true'
         run: |
-          echo "::error::Org secret CONTENT_PUSH_TOKEN is required to commit articles to ${{ inputs.content_repo }}."
+          echo "::error::Set CONTENT_DEPLOY_KEY (write deploy key) or CONTENT_PUSH_TOKEN (PAT) to commit articles to ${{ inputs.content_repo }}."
           exit 1
       - name: Write today's article and translations
         env:
