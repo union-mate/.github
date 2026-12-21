@@ -26,4 +26,4 @@ jobs:
           node-version: "22"
       - name: Validate all workflow YAML files
         run: python3 -c "import glob, yaml; [yaml.safe_load(open(p)) for p in sorted(glob.glob('.github/workflows/*.yml'))]; print('All workflow YAML files valid.')"
-      - run: node --test "scripts/daily/*.test.mjs" scripts/content-queue.test.mjs
+      - run: node --test "scripts/daily/*.test.mjs" "scripts/deps/*.test.mjs" scripts/content-queue.test.mjs

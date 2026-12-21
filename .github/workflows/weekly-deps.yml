@@ -1,0 +1,198 @@
+name: Org Reusable Weekly Dependency & Security Upgrader
+
+# Callable from any union-mate SDK repo (recommended inside the repo's publish.yml so
+# PyPI OIDC Trusted Publishing works automatically without a second PyPI publisher):
+#   - Normal updates enforce a 5-day supply-chain cooldown (default cooldown_days: 5).
+#   - Active security advisories (npm audit / pip-audit) bypass cooldown immediately.
+#   - Dev-only updates open/update a PR on branch `chore/weekly-deps` (never auto-publish).
+#   - Runtime/security updates pass full CI + runtime security audit, bump patch (default),
+#     commit to default branch, publish changed npm packages with --provenance, and upload
+#     `python-dist` + set `outputs.publish_python=true` for caller PyPI Trusted Publishing.
+
+on:
+  workflow_call:
+    inputs:
+      npm_dir:
+        description: "Directory of TypeScript/JS npm package (empty to skip)"
+        type: string
+        default: ""
+      embed_dir:
+        description: "Directory of embed npm package (empty to skip)"
+        type: string
+        default: ""
+      python_dir:
+        description: "Directory of Python PyPI package (empty to skip)"
+        type: string
+        default: ""
+      cooldown_days:
+        description: "Minimum age in days before non-security updates are applied"
+        type: number
+        default: 5
+      version_bump:
+        description: "Semver bump level for runtime/security auto-releases (patch or minor)"
+        type: string
+        default: "patch"
+      provenance:
+        description: "Pass --provenance to npm publish (requires public repository)"
+        type: boolean
+        default: true
+      dry_run:
+        description: "Check, test, and audit without committing, opening PRs, or publishing"
+        type: boolean
+        default: false
+      node_version:
+        description: "Node.js version"
+        type: string
+        default: "24"
+      python_version:
+        description: "Python version"
+        type: string
+        default: "3.13"
+      python_artifact_name:
+        description: "Artifact name for built Python sdist/wheel when runtime/security changes"
+        type: string
+        default: "python-dist-deps"
+      engine_repo:
+        description: "Repository holding scripts/deps/upgrade.mjs"
+        type: string
+        default: "union-mate/.github"
+      engine_ref:
+        description: "Ref of engine_repo"
+        type: string
+        default: "main"
+    outputs:
+      publish_python:
+        description: "true when Python runtime/security deps changed and python-dist artifact was uploaded"
+        value: ${{ jobs.weekly.outputs.publish_python }}
+
+jobs:
+  weekly:
+    name: Weekly dependency & security upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: weekly-deps-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    outputs:
+      publish_python: ${{ steps.upgrade.outputs.publish_python == 'true' && !inputs.dry_run && 'true' || 'false' }}
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v7
+        with:
+          path: repo
+      - name: Checkout org upgrade engine
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node_version }}
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/setup-python@v7
+        if: inputs.python_dir != ''
+        with:
+          python-version: ${{ inputs.python_version }}
+      - name: Test upgrade engine (offline)
+        working-directory: engine
+        run: node --test "scripts/deps/*.test.mjs"
+      - name: Check, upgrade, test & audit dependencies
+        id: upgrade
+        working-directory: repo
+        env:
+          NPM_DIR: ${{ inputs.npm_dir }}
+          EMBED_DIR: ${{ inputs.embed_dir }}
+          PYTHON_DIR: ${{ inputs.python_dir }}
+          COOLDOWN_DAYS: ${{ inputs.cooldown_days }}
+          VERSION_BUMP: ${{ inputs.version_bump }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: node "$GITHUB_WORKSPACE/engine/scripts/deps/upgrade.mjs"
+      - name: Open or update PR for devDependency-only updates
+        if: "!inputs.dry_run && steps.upgrade.outputs.dev_only_changed == 'true'"
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUMMARY: ${{ steps.upgrade.outputs.summary }}
+          BASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B chore/weekly-deps
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing to commit."; exit 0; fi
+          git commit -m "chore(deps-dev): weekly devDependency upgrades"
+          git push --force-with-lease origin chore/weekly-deps
+          BODY="Automated weekly devDependency upgrades (passed typecheck, tests, build, and runtime audit; no package release needed).\n\n${SUMMARY}"
+          if gh pr view chore/weekly-deps >/dev/null 2>&1; then
+            gh pr edit chore/weekly-deps --body "$(printf '%b' "$BODY")"
+          else
+            gh pr create --base "${BASE_BRANCH}" --head chore/weekly-deps \
+              --title "chore(deps-dev): weekly devDependency upgrades" \
+              --body "$(printf '%b' "$BODY")"
+          fi
+      - name: Commit verified runtime/security patch release to default branch
+        if: "!inputs.dry_run && (steps.upgrade.outputs.publish_npm == 'true' || steps.upgrade.outputs.publish_embed == 'true' || steps.upgrade.outputs.publish_python == 'true')"
+        working-directory: repo
+        env:
+          VERSIONS: ${{ steps.upgrade.outputs.versions }}
+          SUMMARY: ${{ steps.upgrade.outputs.summary }}
+          BASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing to commit."; exit 0; fi
+          git commit -m "chore(release): automated dependency/security upgrade (${VERSIONS})" -m "${SUMMARY}"
+          git pull --rebase origin "${BASE_BRANCH}"
+          git push origin "HEAD:${BASE_BRANCH}"
+      - name: Publish upgraded npm package
+        if: "!inputs.dry_run && steps.upgrade.outputs.publish_npm == 'true'"
+        working-directory: repo/${{ inputs.npm_dir }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          USE_PROVENANCE: ${{ inputs.provenance }}
+        run: |
+          set -euo pipefail
+          test -n "${NODE_AUTH_TOKEN}" || { echo "NPM_TOKEN secret is not set."; exit 1; }
+          NAME=$(node -p "require('./package.json').name")
+          VER=$(node -p "require('./package.json').version")
+          if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
+            echo "${NAME}@${VER} already on npm; skipping."
+            exit 0
+          fi
+          FLAGS="--access public"
+          if [ "${USE_PROVENANCE}" = "true" ]; then FLAGS="${FLAGS} --provenance"; fi
+          npm publish ${FLAGS}
+      - name: Publish upgraded embed npm package
+        if: "!inputs.dry_run && steps.upgrade.outputs.publish_embed == 'true'"
+        working-directory: repo/${{ inputs.embed_dir }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          USE_PROVENANCE: ${{ inputs.provenance }}
+        run: |
+          set -euo pipefail
+          test -n "${NODE_AUTH_TOKEN}" || { echo "NPM_TOKEN secret is not set."; exit 1; }
+          NAME=$(node -p "require('./package.json').name")
+          VER=$(node -p "require('./package.json').version")
+          if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
+            echo "${NAME}@${VER} already on npm; skipping."
+            exit 0
+          fi
+          FLAGS="--access public"
+          if [ "${USE_PROVENANCE}" = "true" ]; then FLAGS="${FLAGS} --provenance"; fi
+          npm publish ${FLAGS}
+      - name: Upload built Python sdist/wheel for caller PyPI Trusted Publishing
+        if: "!inputs.dry_run && steps.upgrade.outputs.publish_python == 'true'"
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.python_artifact_name }}
+          path: repo/${{ inputs.python_dir }}/dist/*
+          if-no-files-found: error

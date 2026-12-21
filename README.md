@@ -111,3 +111,10 @@ Any service/product repository publishes verified developer tutorials into the s
    - `site/plugins/blog/posts.mjs` validates `product` front matter against `shared/products.json` (`console.param`) so every blog article's `Start free` CTA links to `?product=<id>`. Add your new service entry to `shared/products.json` before `ops/daily-site.sh` syncs its articles to `dev-brain.ai-no-te.io/blog/`.
 5. **Test safely before waiting for cron:**
    - Run **Actions → My Service Articles → Run workflow** with `dry_run: true` first to verify facts, topic selection, and SSH checkout cleanly.
+
+## 3. Reusable Weekly Dependency & Security Upgrader (`.github/workflows/weekly-deps.yml`)
+
+Automated weekly dependency & security upgrade engine with supply-chain guardrails:
+- **5-day cooldown** (`cooldown_days: 5`) on normal updates so brand-new compromised releases are never auto-ingested.
+- **Immediate security bypass:** active advisories detected by `npm audit` / `pip-audit` bypass the cooldown immediately.
+- **Dev vs. Runtime split:** devDependency-only updates open/update a PR on `chore/weekly-deps` (never spamming empty releases); runtime/security updates run full typecheck + unit tests + build + `npm audit --omit=dev` / `pip-audit`, bump the patch version (`version_bump: patch`), commit to `main`, publish updated npm packages with `--provenance`, and emit `outputs.publish_python == 'true'` + `python-dist-deps` for caller PyPI Trusted Publishing inside `publish.yml`.
