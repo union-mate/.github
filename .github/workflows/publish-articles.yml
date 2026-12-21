@@ -51,14 +51,13 @@ on:
         type: string
         default: "main"
 
-concurrency:
-  group: union-mate-articles-${{ inputs.content_repo }}
-  cancel-in-progress: false
-
 jobs:
   daily:
     if: inputs.task == 'daily'
     runs-on: ubuntu-latest
+    concurrency:
+      group: union-mate-articles-${{ inputs.content_repo }}
+      cancel-in-progress: false
     permissions:
       contents: read
     env:
@@ -141,7 +140,8 @@ jobs:
         run: node engine/scripts/daily/check.mjs "$TODAY"
       - name: Commit generated articles to shared archive
         if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
-        run: bash "$RUNNER_TEMP/push.sh" "content(${{ github.event.repository.name }}): daily articles for $TODAY"
+        run: |
+          bash "$RUNNER_TEMP/push.sh" "content(${{ github.repository }}): daily articles for $TODAY"
       - name: Mark X and LinkedIn intents before posting
         if: env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
         env:
@@ -158,7 +158,7 @@ jobs:
           LINKEDIN_VERSION: ${{ vars.LINKEDIN_VERSION }}
         run: |
           node engine/scripts/daily/publish.mjs intent
-          bash "$RUNNER_TEMP/push.sh" "content(${{ github.event.repository.name }}): posting markers for $TODAY"
+          bash "$RUNNER_TEMP/push.sh" "content(${{ github.repository }}): posting markers for $TODAY"
       - name: Publish to enabled channels
         id: publish
         continue-on-error: true
@@ -197,7 +197,8 @@ jobs:
         run: node engine/scripts/daily/publish.mjs pastepack
       - name: Commit posted URLs to shared archive
         if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
-        run: bash "$RUNNER_TEMP/push.sh" "content(${{ github.event.repository.name }}): record posts for $TODAY"
+        run: |
+          bash "$RUNNER_TEMP/push.sh" "content(${{ github.repository }}): record posts for $TODAY"
       - name: Fail if any channel post errored
         if: steps.publish.outcome == 'failure'
         run: |
