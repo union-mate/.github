@@ -156,6 +156,24 @@ export function parseDirSpecs(raw) {
   });
 }
 
+/**
+ * Parses newline-separated `KEY=VALUE` environment variable overrides (ignoring
+ * blank lines, `#` comments, and invalid identifier keys).
+ */
+export function parseExtraEnv(raw) {
+  const out = {};
+  for (const line of String(raw ?? "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    out[key] = trimmed.slice(eq + 1);
+  }
+  return out;
+}
+
 function run(cmd, args, cwd, { allowFailure = false, env = {} } = {}) {
   try {
     return {
@@ -193,13 +211,13 @@ async function fetchGoProxyTime(modPath, version) {
   }
 }
 
-async function processGoDir(dir, { cooldownDays, dryRun, nowMs, testArgs }) {
+async function processGoDir(dir, { cooldownDays, dryRun, nowMs, testArgs, extraEnv }) {
   const abs = resolve(dir);
   const label = dir === "." ? "go" : `go:${dir}`;
   const modFile = join(abs, "go.mod");
   if (!existsSync(modFile)) throw new Error(`${abs}: missing go.mod`);
 
-  const goEnv = { GOTOOLCHAIN: "auto" };
+  const goEnv = { ...extraEnv, GOTOOLCHAIN: "auto" };
   const changes = [];
   let hasSecurityFixes = false;
 
@@ -273,7 +291,7 @@ function lockSnapshot(cwd) {
   return existsSync(lockPath) ? readFileSync(lockPath, "utf8") : "";
 }
 
-async function processNodeDir(spec, { cooldownDays, dryRun, nowMs }) {
+async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
   const abs = resolve(spec.dir);
   const label = spec.dir === "." ? "node" : `node:${spec.dir}`;
   const pkgPath = join(abs, "package.json");
@@ -282,9 +300,9 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs }) {
   const changes = [];
   let hasSecurityFixes = false;
 
-  run("npm", ["ci", "--no-audit", "--no-fund"], abs);
+  run("npm", ["ci", "--no-audit", "--no-fund"], abs, { env: extraEnv });
   const beforeLock = lockSnapshot(abs);
-  const preAudit = run("npm", ["audit", "--json"], abs, { allowFailure: true });
+  const preAudit = run("npm", ["audit", "--json"], abs, { allowFailure: true, env: extraEnv });
   const { vulnNames: vuln } = parseNpmAuditVulns(preAudit.stdout);
 
   let directChanged = false;
@@ -312,10 +330,10 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs }) {
   if (!dryRun) {
     if (directChanged) {
       writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-      run("npm", ["install", "--no-audit", "--no-fund"], abs);
+      run("npm", ["install", "--no-audit", "--no-fund"], abs, { env: extraEnv });
     }
     if (vuln.size > 0) {
-      run("npm", ["audit", "fix", "--no-audit", "--no-fund"], abs, { allowFailure: true });
+      run("npm", ["audit", "fix", "--no-audit", "--no-fund"], abs, { allowFailure: true, env: extraEnv });
     }
     const afterLock = lockSnapshot(abs);
     if (afterLock !== beforeLock && !directChanged) {
@@ -329,11 +347,11 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs }) {
     if (!pkg.scripts?.[script]) {
       throw new Error(`${label}: configured verification script "${script}" not found in package.json`);
     }
-    if (script === "test") run("npm", ["test"], abs);
-    else run("npm", ["run", script], abs);
+    if (script === "test") run("npm", ["test"], abs, { env: extraEnv });
+    else run("npm", ["run", script], abs, { env: extraEnv });
   }
 
-  const postAudit = run("npm", ["audit", "--omit=dev", "--audit-level=moderate", "--json"], abs, { allowFailure: true });
+  const postAudit = run("npm", ["audit", "--omit=dev", "--audit-level=moderate", "--json"], abs, { allowFailure: true, env: extraEnv });
   const { advisories } = parseNpmAuditVulns(postAudit.stdout);
   const remaining = advisories.map((a) => `${label}: ${a}`);
 
@@ -382,6 +400,7 @@ async function main() {
   const nodeSpecs = parseDirSpecs(process.env.NODE_DIRS ?? "");
   const cooldownDays = Number(process.env.COOLDOWN_DAYS ?? "5");
   const dryRun = process.env.DRY_RUN === "1" || process.env.DRY_RUN === "true";
+  const extraEnv = parseExtraEnv(process.env.EXTRA_ENV ?? "");
   const testArgs = String(process.env.GO_TEST_ARGS ?? "-race ./...")
     .trim()
     .split(/\s+/)
@@ -400,14 +419,14 @@ async function main() {
   let hasSecurityFixes = false;
 
   for (const spec of goSpecs) {
-    const r = await processGoDir(spec.dir, { cooldownDays, dryRun, nowMs, testArgs });
+    const r = await processGoDir(spec.dir, { cooldownDays, dryRun, nowMs, testArgs, extraEnv });
     allChanges.push(...r.changes);
     allRemaining.push(...r.remaining);
     if (r.hasSecurityFixes) hasSecurityFixes = true;
   }
 
   for (const spec of nodeSpecs) {
-    const r = await processNodeDir(spec, { cooldownDays, dryRun, nowMs });
+    const r = await processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv });
     allChanges.push(...r.changes);
     allRemaining.push(...r.remaining);
     if (r.hasSecurityFixes) hasSecurityFixes = true;

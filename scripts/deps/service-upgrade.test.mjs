@@ -4,6 +4,7 @@ import {
   escapeGoModulePath,
   formatServiceSummary,
   parseDirSpecs,
+  parseExtraEnv,
   parseGovulncheckStream,
   parseJsonStream,
   pickGoUpgrade,
@@ -140,4 +141,20 @@ test("formatServiceSummary includes staging checklist on live changes and surfac
   const dry = formatServiceSummary({ changes: [], remaining: [], cooldownDays: 5, dryRun: true });
   assert.match(dry, /All dependencies are up to date/);
   assert.doesNotMatch(dry, /Deployment Checklist/);
+});
+
+test("parseExtraEnv parses KEY=VALUE lines, preserves = in values, and skips comments/invalid keys", () => {
+  const parsed = parseExtraEnv(`
+    # timezone for snapshot tests
+    TZ=Asia/Tokyo
+    NEXT_PUBLIC_APP_ID=1:1:web:1
+    EQU=a=b=c
+    123BAD=nope
+    NO_EQUALS_LINE
+  `);
+  assert.deepEqual(parsed, {
+    TZ: "Asia/Tokyo",
+    NEXT_PUBLIC_APP_ID: "1:1:web:1",
+    EQU: "a=b=c",
+  });
 });

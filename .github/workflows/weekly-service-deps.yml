@@ -47,6 +47,10 @@ on:
         description: "Branch name for weekly upgrade PRs"
         type: string
         default: "chore/weekly-deps"
+      extra_env:
+        description: "Optional newline-separated non-secret KEY=VALUE build/test environment variables"
+        type: string
+        default: ""
       engine_repo:
         description: "Repository holding scripts/deps/service-upgrade.mjs"
         type: string
@@ -114,6 +118,7 @@ jobs:
           GO_DIRS: ${{ inputs.go_dirs }}
           NODE_DIRS: ${{ inputs.node_dirs }}
           GO_TEST_ARGS: ${{ inputs.go_test_args }}
+          EXTRA_ENV: ${{ inputs.extra_env }}
           COOLDOWN_DAYS: ${{ inputs.cooldown_days }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: node "$GITHUB_WORKSPACE/engine/scripts/deps/service-upgrade.mjs"
