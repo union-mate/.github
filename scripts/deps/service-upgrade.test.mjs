@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   escapeGoModulePath,
+  failureText,
   formatServiceSummary,
   parseDirSpecs,
   parseExtraEnv,
@@ -157,4 +158,13 @@ test("parseExtraEnv parses KEY=VALUE lines, preserves = in values, and skips com
     NEXT_PUBLIC_APP_ID: "1:1:web:1",
     EQU: "a=b=c",
   });
+});
+
+test("a long failed output shows the failing tests and the end, not everything", () => {
+  const out = [...Array.from({ length: 3000 }, (_, i) => `ok ${i + 1} - fine`), "not ok 3001 - broken", "  error: 'why'", ...Array.from({ length: 500 }, (_, i) => `ok ${i} - later`)].join("\n");
+  const text = failureText(out);
+  assert.match(text, /^not ok 3001 - broken\n  error: 'why'/);
+  assert.match(text, /ok 499 - later$/);
+  assert.ok(text.length < 5000);
+  assert.equal(failureText("short"), "short");
 });
