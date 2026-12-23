@@ -174,6 +174,15 @@ export function parseExtraEnv(raw) {
   return out;
 }
 
+/** What to show of a failed command: the failing tests with a few lines each, then the end. All of it can be cut off in the log. */
+export function failureText(output, { failures = 20, after = 14, tail = 60 } = {}) {
+  const lines = String(output ?? "").split("\n");
+  if (lines.length <= 200) return lines.join("\n");
+  const failed = lines.flatMap((l, i) => (/^\s*(not ok\b|✖|FAIL\b|--- FAIL)/.test(l) ? [i] : [])).slice(0, failures);
+  const shown = failed.map((i) => lines.slice(i, i + after).join("\n"));
+  return [...shown, `(last ${tail} of ${lines.length} lines)`, ...lines.slice(-tail)].join("\n");
+}
+
 function run(cmd, args, cwd, { allowFailure = false, env = {} } = {}) {
   try {
     return {
@@ -182,13 +191,14 @@ function run(cmd, args, cwd, { allowFailure = false, env = {} } = {}) {
         cwd,
         encoding: "utf8",
         env: { ...process.env, ...env },
+        maxBuffer: 64 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       }),
       stderr: "",
     };
   } catch (e) {
     if (!allowFailure) {
-      throw new Error(`Command failed (${cmd} ${args.join(" ")} in ${cwd}): ${e.stderr || e.stdout || e.message}`);
+      throw new Error(`Command failed (${cmd} ${args.join(" ")} in ${cwd}): ${failureText([e.stdout, e.stderr].filter(Boolean).join("\n") || e.message)}`);
     }
     return { ok: false, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
   }
@@ -453,6 +463,6 @@ async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
     console.error(e.message);
-    process.exit(1);
+    process.exitCode = 1; // not exit(): that can drop text still being written
   });
 }
