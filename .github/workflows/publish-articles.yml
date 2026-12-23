@@ -210,6 +210,13 @@ jobs:
         run: |
           echo "::error::Some channel posts failed; check the publish step log above."
           exit 1
+      - name: Fail if the article's checks held it back
+        if: env.DRY_RUN != '1'
+        run: |
+          if ! grep -qx 'publish: true' "$CONTENT_DIR/daily/$TODAY/en.md"; then
+            echo "::error::The article for $TODAY did not pass its checks, so nothing was published. The check step says why."
+            exit 1
+          fi
 
   check-keys:
     if: inputs.task == 'check-keys'
