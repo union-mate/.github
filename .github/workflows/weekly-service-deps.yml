@@ -152,7 +152,9 @@ jobs:
             TITLE="chore(deps): weekly dependency upgrades"
           fi
           git commit -m "${TITLE}"
-          git push --force-with-lease origin "${PR_BRANCH}"
+          # The checkout holds only the default branch, so a bare --force-with-lease refuses any branch that already exists.
+          REMOTE_SHA="$(git ls-remote origin "refs/heads/${PR_BRANCH}" | cut -f1)"
+          git push --force-with-lease="${PR_BRANCH}:${REMOTE_SHA}" origin "${PR_BRANCH}"
           if gh pr view "${PR_BRANCH}" >/dev/null 2>&1; then
             gh pr edit "${PR_BRANCH}" --title "${TITLE}" --body "${SUMMARY}"
           else

@@ -128,7 +128,9 @@ jobs:
           git add -A
           if git diff --cached --quiet; then echo "Nothing to commit."; exit 0; fi
           git commit -m "chore(deps-dev): weekly devDependency upgrades"
-          git push --force-with-lease origin chore/weekly-deps
+          # The checkout holds only the default branch, so a bare --force-with-lease refuses any branch that already exists.
+          REMOTE_SHA="$(git ls-remote origin "refs/heads/chore/weekly-deps" | cut -f1)"
+          git push --force-with-lease="chore/weekly-deps:${REMOTE_SHA}" origin "chore/weekly-deps"
           BODY="Automated weekly devDependency upgrades (passed typecheck, tests, build, and runtime audit; no package release needed).\n\n${SUMMARY}"
           if gh pr view chore/weekly-deps >/dev/null 2>&1; then
             gh pr edit chore/weekly-deps --body "$(printf '%b' "$BODY")"
