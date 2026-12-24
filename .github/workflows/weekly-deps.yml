@@ -81,21 +81,21 @@ jobs:
       publish_python: ${{ steps.upgrade.outputs.publish_python == 'true' && !inputs.dry_run && 'true' || 'false' }}
     steps:
       - name: Checkout caller repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
       - name: Checkout org upgrade engine
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.engine_repo }}
           ref: ${{ inputs.engine_ref }}
           path: engine
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node_version }}
           registry-url: "https://registry.npmjs.org"
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: inputs.python_dir != ''
         with:
           python-version: ${{ inputs.python_version }}
@@ -193,7 +193,7 @@ jobs:
           npm publish ${FLAGS}
       - name: Upload built Python sdist/wheel for caller PyPI Trusted Publishing
         if: "!inputs.dry_run && steps.upgrade.outputs.publish_python == 'true'"
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.python_artifact_name }}
           path: repo/${{ inputs.python_dir }}/dist/*
