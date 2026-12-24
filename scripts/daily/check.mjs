@@ -71,7 +71,9 @@ export function factProblems(text, bundle) {
     }
   }
   const t = text.replace(URL_RE, " ");
-  for (const n of numberTokens(t)) if (!bundle.numberOk(n)) out.push(`number not in the facts: ${n}`);
+  // the times in a sample response are examples, not facts
+  const claims = t.replace(/^```json\n[\s\S]*?^```/gm, (b) => b.replace(/"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z"/g, '""'));
+  for (const n of numberTokens(claims)) if (!bundle.numberOk(n)) out.push(`number not in the facts: ${n}`);
   for (const m of t.matchAll(/(?:\b(GET|POST|PUT|PATCH|DELETE)\s+(\/[\w{}/.:?=&-]*)|(?<![\w.])(\/(?:(?:tracker\/)?v\d+\/[\w{}/.:-]*|health\b|openapi\.json)))/gi)) {
     const method = m[1]?.toUpperCase();
     const path = (m[2] ?? m[3]).split("?")[0].replace(/[.:]+$/, "");
@@ -148,12 +150,25 @@ const MCP_JSON_KEYS = [
   "tools", "resources", "resourceTemplates", "uriTemplate",
 ];
 
-function checkJsonKeys(val, allowed, out, label) {
-  if (Array.isArray(val)) { for (const x of val) checkJsonKeys(x, allowed, out, label); return; }
+/** A listed value must be one the spec has for that field, in a shape that has all of the object's fields. */
+function valueProblems(obj, shapes, label) {
+  const keys = Object.keys(obj), fit = (shapes ?? []).filter((s) => keys.every((k) => s.keys.has(k)));
+  const out = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (!fit.length || fit.some((s) => !s.values.has(k))) continue;
+    const ok = new Set(fit.flatMap((s) => [...s.values.get(k)]));
+    for (const x of [v].flat()) if (typeof x === "string" && !ok.has(x)) out.push(`${label}: value the API does not have for ${k}: ${x} (use ${[...ok].join(", ")})`);
+  }
+  return out;
+}
+
+function checkJsonKeys(val, allowed, out, label, shapes) {
+  if (Array.isArray(val)) { for (const x of val) checkJsonKeys(x, allowed, out, label, shapes); return; }
   if (!val || typeof val !== "object") return;
+  out.push(...valueProblems(val, shapes, label));
   for (const [k, v] of Object.entries(val)) {
     if (!allowed.has(k)) out.push(`${label}: field not in the API spec: ${k}`);
-    checkJsonKeys(v, allowed, out, label);
+    checkJsonKeys(v, allowed, out, label, shapes);
   }
 }
 
@@ -227,7 +242,7 @@ function restHttpCodeProblems(body, bundle, { requireSample = false } = {}) {
     if (b.lang === "json") {
       try {
         const parsed = JSON.parse(b.code);
-        checkJsonKeys(parsed, allowedKeys, out, "json block");
+        checkJsonKeys(parsed, allowedKeys, out, "json block", bundle.shapes);
       } catch {
         out.push("json block is not valid JSON");
       }
@@ -294,7 +309,7 @@ function restHttpCodeProblems(body, bundle, { requireSample = false } = {}) {
           if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
             out.push("curl body must be a JSON object");
           } else {
-            checkJsonKeys(parsedBody, allowedKeys, out, "curl body");
+            checkJsonKeys(parsedBody, allowedKeys, out, "curl body", bundle.shapes);
           }
         } catch {
           out.push("curl body is not valid JSON");

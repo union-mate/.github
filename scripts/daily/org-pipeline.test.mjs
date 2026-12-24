@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { loadProductConfig } from "./products.mjs";
 import { loadProductBundle } from "./bundle.mjs";
-import { checkDay } from "./check.mjs";
+import { checkDay, codeProblems, factProblems } from "./check.mjs";
 import { itemText, writeIfChanged } from "./record.mjs";
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -129,6 +129,22 @@ test("multi-repo write.mjs dry-run works with BLOG_CONFIG and cleanly skips days
     const prod = loadProductConfig(cfgA);
     const checked = checkDay({ contentDir, date: "2026-12-28", bundle: loadProductBundle(repoA, prod), productId: "product-a", dryRun: true });
     assert.equal(checked.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a sample response may show example times, but only values the API has", () => {
+  const dir = mkdtempSync(join(tmpdir(), "org-blog-values-"));
+  try {
+    const bundle = loadProductBundle(dir, loadProductConfig(makeFixtureRepo(dir)));
+    const sample = (status) => `Text.\n\n\`\`\`json\n{ "id": "APP-12", "status": "${status}" }\n\`\`\``;
+    assert.deepEqual(codeProblems(sample("in_review"), bundle), []);
+    assert.match(codeProblems(sample("review"), bundle).join(), /value the API does not have for status: review \(use backlog, in_progress, in_review, done\)/);
+    const time = '"2026-12-24T00:15:00Z"';
+    assert.deepEqual(factProblems(`\`\`\`json\n{ "id": ${time} }\n\`\`\``, bundle), []);
+    assert.match(factProblems(`It began at ${time}.`, bundle).join(), /number not in the facts/, "a time in the text is still a claim");
+    assert.match(factProblems('```json\n{ "id": 4711 }\n```', bundle).join(), /number not in the facts: 4711/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

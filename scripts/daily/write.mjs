@@ -109,6 +109,8 @@ function trackerApiSummary(bundle) {
     ...(headers.length ? [`Standard headers: ${headers.join(", ")}.`] : []),
     "Endpoints (exact methods and paths):", ...routes,
     "Schemas and exact JSON fields:", ...keySchemas,
+    "Allowed values (use no others, in code or in text):",
+    ...(bundle.shapes ?? []).flatMap((s) => [...s.values].map(([k, v]) => `${s.name}.${k}: ${[...v].join(", ")}`)),
   ];
   if (mcpTools.length) {
     out.push(`MCP server: ${bundle.raw.product?.mcp?.endpoint ?? "/mcp"}. Tools (${mcpTools.length}): ${mcpTools.join(", ")}.`);

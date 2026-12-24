@@ -143,6 +143,27 @@ function walkSchemaProps(node, jsonKeys, fields) {
   for (const k of ["anyOf", "oneOf", "allOf"]) if (Array.isArray(node[k])) for (const x of node[k]) walkSchemaProps(x, jsonKeys, fields);
 }
 
+/** Every object shape in the API spec: its name, its fields, and the values a field may have where the spec lists them. */
+export function objectShapes(schemas) {
+  const shapes = [];
+  const enumOf = (v) => {
+    const parts = [v, ...(v?.anyOf ?? []), ...(v?.oneOf ?? [])].flatMap((p) => [p, p?.items]);
+    return parts.filter((p) => Array.isArray(p?.enum)).flatMap((p) => p.enum.map(String));
+  };
+  const visit = (node, name) => {
+    if (!node || typeof node !== "object") return;
+    if (node.properties) {
+      const values = new Map();
+      for (const [k, v] of Object.entries(node.properties)) { const e = enumOf(v); if (e.length) values.set(k, new Set(e)); visit(v, `${name}.${k}`); }
+      shapes.push({ name, keys: new Set(Object.keys(node.properties)), values });
+    }
+    if (node.items) visit(node.items, name);
+    for (const k of ["anyOf", "oneOf", "allOf"]) for (const x of node[k] ?? []) visit(x, name);
+  };
+  for (const [name, s] of Object.entries(schemas ?? {})) visit(s, name);
+  return shapes;
+}
+
 function compactPathSpec(path, ops) {
   const methods = {};
   for (const [m, op] of Object.entries(ops ?? {})) {
@@ -250,5 +271,5 @@ export function loadProductBundle(repo, productId = "brain", factsDir) {
   };
   const numberOk = (token) => readings(token).some((r) => numbers.has(r));
   const endpointOk = (method, path) => endpoints.some((e) => e.re.test(path) && (!method || e.method === method));
-  return { raw, sdk, numbers, numberOk, fields, jsonKeys, endpoints, endpointOk, schemaProps: props, resolve, files: readdirSync(dir), product, codeMode: product.codeMode };
+  return { raw, sdk, numbers, numberOk, fields, jsonKeys, shapes: objectShapes(raw.openapi.components?.schemas), endpoints, endpointOk, schemaProps: props, resolve, files: readdirSync(dir), product, codeMode: product.codeMode };
 }
