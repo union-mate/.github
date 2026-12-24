@@ -9,8 +9,9 @@ export const CONTENT_DIR = process.env.CONTENT_DIR || join(REPO, "content");
 /** The source language first; then the seven translations. File names are content/daily/<date>/<lang>.md. */
 export const LANGS = ["en", "ja", "zh-Hans", "ko", "es", "pt-BR", "de", "fr"];
 export const SITE = process.env.BLOG_SITE || "https://dev-brain.ai-no-te.io";
-/** The own-site page of an article: one language per URL (path segment in lower case: zh-hans, pt-br). */
-export const pageUrl = (lang, slug) => `${SITE}/blog/${lang.toLowerCase()}/${slug}`;
+/** The own-site page of an article: one language per URL (path segment in lower case: zh-hans, pt-br), on the site that
+ *  serves its product's articles (`blogSite` in the product's blog/product.json; the shared one when it names none). */
+export const pageUrl = (lang, slug, blogSite = SITE) => `${blogSite}/blog/${lang.toLowerCase()}/${slug}`;
 
 /** Hosts an article or post may link to: ours only. */
 export const OUR_HOSTS = [/^(?:[a-z0-9-]+\.)*ai-no-te\.io$/];

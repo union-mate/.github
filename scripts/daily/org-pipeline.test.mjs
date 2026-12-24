@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { pageUrl } from "./config.mjs";
 import { loadProductConfig } from "./products.mjs";
 import { loadProductBundle } from "./bundle.mjs";
 import { checkDay, codeProblems, factProblems } from "./check.mjs";
@@ -90,6 +91,24 @@ test("loads arbitrary product config dynamically and discovers openapi*.json wit
     assert.equal(bundle.endpointOk("GET", "/tracker/v1/items"), true);
     assert.equal(bundle.fields.has("in_review"), true);
     assert.equal(bundle.numberOk("900"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a product that names blogSite has its articles linked there; the others stay on the shared site", () => {
+  const dir = mkdtempSync(join(tmpdir(), "org-blog-site-"));
+  try {
+    const cfgPath = makeFixtureRepo(dir, "own-site");
+    assert.equal(loadProductConfig(cfgPath).blogSite, undefined, "site alone (docs and Start free) moves no article link");
+    assert.equal(pageUrl("zh-Hans", "a-post", loadProductConfig(cfgPath).blogSite), "https://dev-brain.ai-no-te.io/blog/zh-hans/a-post");
+    const raw = JSON.parse(readFileSync(cfgPath, "utf8"));
+    writeFileSync(cfgPath, JSON.stringify({ ...raw, blogSite: "https://own.ai-no-te.io/" }));
+    assert.equal(pageUrl("en", "a-post", loadProductConfig(cfgPath).blogSite), "https://own.ai-no-te.io/blog/en/a-post");
+    for (const bad of ["http://own.ai-no-te.io", "https://own.ai-no-te.io/x", ""]) {
+      writeFileSync(cfgPath, JSON.stringify({ ...raw, blogSite: bad }));
+      assert.throws(() => loadProductConfig(cfgPath), /blogSite/, bad);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

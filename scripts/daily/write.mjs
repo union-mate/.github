@@ -321,7 +321,7 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
       const out = parseJSON(await ask("social", { lang, channels, date, slug: it.meta.slug, title: it.meta.title, body: it.body, product: prod }), "posts");
       for (const ch of channels) {
         const core = one(out.posts?.[ch]);
-        const url = pageUrl(lang, it.meta.slug);
+        const url = pageUrl(lang, it.meta.slug, prod.blogSite);
         const text = `${core}\n\n${AI_LABEL[lang]}\n${url}?ref=${ch}`;
         const c = checkSocial({ channel: ch, lang, text, core, url }, { bundle, record: hashes.posts, languageState: state });
         social[`${ch}:${lang}`] = { text, ok: c.pass, reasons: c.reasons };

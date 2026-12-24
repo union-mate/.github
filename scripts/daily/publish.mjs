@@ -16,7 +16,7 @@ import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MATRIX, PASTE, AI_LABEL, DISCLOSURE, READ_MORE, pageUrl, addDays, isoWeek, today, REPO, CONTENT_DIR } from "./config.mjs";
 import { loadProductBundle } from "./bundle.mjs";
-import { loadConfiguredProduct } from "./products.mjs";
+import { PRODUCTS, loadConfiguredProduct } from "./products.mjs";
 import { checkItem, checkSocial, titlesBefore } from "./check.mjs";
 import { loadItems, loadState, langState, updateItem, readJSON, loadHashes, writeIfChanged } from "./record.mjs";
 import { CHANNELS } from "./channels/index.mjs";
@@ -38,6 +38,9 @@ export function capAllows({ items, channel, lang, date }) {
   if (last && addDays(last, gap) > date) return { ok: false, reason: `spacing: last post ${last}, next from ${addDays(last, gap)}` };
   return { ok: true };
 }
+
+/** Where an article's product serves its articles; undefined for the shared site. */
+const blogSiteOf = (it) => (Object.hasOwn(PRODUCTS, it.meta.product || "brain") ? PRODUCTS[it.meta.product || "brain"].blogSite : undefined);
 
 function makeBundleResolver(bundle, bundleFor) {
   const cache = new Map();
@@ -63,7 +66,7 @@ function due({ ch, lang, todays, items, en, env, resolveBundle, state, social, h
   if (rec?.url) return { skip: `already posted: ${rec.url}` };
   if (rec?.pending && !ownMarker) return { skip: `marked as being posted by run ${rec.run} on ${rec.at}, with no URL recorded: it may be on ${ch.id} already. Check the account by hand, then set its url (and keep at) or delete the marker.` };
   if (!ownMarker) { const cap = capAllows({ items, channel: ch.id, lang, date }); if (!cap.ok) return { skip: cap.reason }; }
-  const url = pageUrl(lang, it.meta.slug);
+  const url = pageUrl(lang, it.meta.slug, blogSiteOf(it));
   let text;
   if (ch.kind === "social") {
     const p = social[`${ch.id}:${lang}`];
@@ -121,7 +124,7 @@ export async function publishDay({ contentDir, date, env = process.env, fetch = 
       if (ch.enabled(env, lang) !== true) continue;
       for (const it of d.items.filter((i) => i.lang === lang && i.date < date && i.date >= addDays(date, -6) && i.meta.publish === true && !i.meta.published?.[ch.id])) {
         try {
-          const found = await ch.find({ item: it, lang, url: pageUrl(lang, it.meta.slug), env, fetch, date: it.date, cache: cache(ch.id, lang) });
+          const found = await ch.find({ item: it, lang, url: pageUrl(lang, it.meta.slug, blogSiteOf(it)), env, fetch, date: it.date, cache: cache(ch.id, lang) });
           if (found) { record(it, ch.id, { url: found, at: it.date, recovered: true }); log(`${ch.id}:${lang} ${it.date} was posted but not recorded: recorded ${found}`); }
         } catch (e) { fail(ch.id, lang, e); }
       }
@@ -179,7 +182,7 @@ export async function pastePack({ contentDir, date, dryRun = false, log = () => 
     const en = (d) => everything.find((i) => i.date === d && i.lang === "en");
     const pick = items.filter((i) => i.lang === lang && checkItem(i, { bundle: resolveBundle(i), languageState: state, source: en(i.date), titles: titlesBefore(everything, i) }).pass).at(-1);
     if (!pick) { parts.push("Nothing this week: no item in this language passed every check.", ""); continue; }
-    const url = pageUrl(lang, pick.meta.slug);
+    const url = pageUrl(lang, pick.meta.slug, blogSiteOf(pick));
     parts.push(`Title: ${pick.meta.title}`, "", "~~~~markdown", `> ${AI_LABEL[lang]}`, "", `*${DISCLOSURE[lang]}*`, "", pick.body.trim(), "", `${READ_MORE[lang]}: ${url}?ref=${channel}`, "~~~~", "");
   }
   const text = `${parts.join("\n").trim()}\n`;
