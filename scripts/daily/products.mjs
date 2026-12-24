@@ -63,6 +63,9 @@ export function loadProductConfig(configPath) {
   }
   const codeMode = raw.codeMode === "ts-sdk" ? "ts-sdk" : "rest-http";
   const site = (typeof raw.site === "string" && raw.site.trim() ? raw.site.trim() : SITE).replace(/\/+$/, "");
+  // where this product's articles are served, when not on the shared site: their links in posts name it
+  const blogSite = raw.blogSite === undefined ? undefined : String(raw.blogSite).replace(/\/+$/, "");
+  if (blogSite !== undefined && !/^https:\/\/[a-z0-9.-]+$/.test(blogSite)) throw new Error(`${abs}: blogSite must be an https origin`);
   const ctaPath = typeof raw.ctaPath === "string" ? raw.ctaPath : "/";
   const ctaQuery = typeof raw.ctaQuery === "string" ? raw.ctaQuery : "";
   const factsPath = resolve(baseDir, raw.factsDir ?? "facts");
@@ -77,6 +80,7 @@ export function loadProductConfig(configPath) {
     ...(typeof raw.apiBase === "string" && raw.apiBase.trim() ? { apiBase: raw.apiBase.trim().replace(/\/+$/, "") } : {}),
     ...(typeof raw.apiKeyEnv === "string" && /^[A-Z][A-Z0-9_]*$/.test(raw.apiKeyEnv.trim()) ? { apiKeyEnv: raw.apiKeyEnv.trim() } : {}),
     site,
+    ...(blogSite ? { blogSite } : {}),
     requireLanguageGate: raw.requireLanguageGate === true,
     forbidAIWord: raw.forbidAIWord === true,
     allowEnglishInvite: raw.allowEnglishInvite !== false,
