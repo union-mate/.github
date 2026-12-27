@@ -23,16 +23,17 @@ import { loadProductBundle } from "./bundle.mjs";
 import { loadConfiguredProduct, productOf, productForDate } from "./products.mjs";
 import { checkItem, checkSocial, titlesBefore } from "./check.mjs";
 import { CostMeter, CostCapError, geminiWriter, fakeWriter, pricesFor } from "./writer.mjs";
+import { CLAIMS_SYSTEM, claimProblems, claimsSha, evidenceText, postStatements, statementsOf } from "./claims.mjs";
 import { BANNED_EXAMPLES, bannedExamplesFor } from "./rules.mjs";
 import { loadItems, itemFile, itemText, writeIfChanged, writeJSON, readJSON, updateItem, loadState, langState, loadHashes, hashesFile } from "./record.mjs";
 import { parseArticle } from "../content-queue.mjs";
 
 const LANG_NAME = { ja: "Japanese", "zh-Hans": "Simplified Chinese", ko: "Korean", es: "Spanish", "pt-BR": "Brazilian Portuguese", de: "German", fr: "French" };
-const MAX_OUT = { source: 8192, translate: 8192, back: 6144, score: 1024, social: 2048 };
+const MAX_OUT = { source: 8192, translate: 8192, back: 6144, score: 1024, social: 2048, claims: 16384 };
 /** Reasoning per task: hidden reasoning is billed as output and counts against the output cap, so a translation
  *  left at the default level ran out of room (trial day 2026-12-11). "low" is the lowest this writer accepts (it refused
  *  "minimal" with a 400). DAILY_WRITER_THINKING_LEVEL overrides all. */
-const THINK = { source: "low", translate: "low", back: "low", score: "low", social: "low" };
+const THINK = { source: "low", translate: "low", back: "low", score: "low", social: "low", claims: "low" };
 const SOCIAL_LIMIT = { x: "at most 150 characters (75 for Japanese, Chinese or Korean)", bluesky: "at most 200 characters", mastodon: "at most 350 characters", threads: "at most 350 characters", linkedin: "at most 600 characters" };
 
 // ---------------------------------------------------------------- topic choice and back-translation schedule
@@ -149,7 +150,7 @@ export function requestFor(task, input) {
     const facts = Object.fromEntries(input.topic.facts.map((r) => [r, input.bundle.resolve(r)]));
     if (product.codeMode === "rest-http") {
       const system = `You write one developer tutorial for the ${product.name} blog. ${product.name} is ${product.tagline}.\n${TRACKER_RULES(input.topic.id, product)}\nAnswer with JSON only: {"title": string (under 80 characters), "description": string (one sentence, under 155 characters), "slug": string (lowercase words joined by hyphens, under 50 characters), "body_markdown": string}.`;
-      let user = `DATE: ${input.date}\nTOPIC: ${JSON.stringify({ use_case: input.topic.label, angle: input.topic.angle, endpoints: input.topic.endpoints, mcp_tools: input.topic.mcp_tools ?? [] })}\nFACTS: ${JSON.stringify(facts)}\nAPI:\n${trackerApiSummary(input.bundle)}`;
+      let user = `DATE: ${input.date}\nTOPIC: ${JSON.stringify({ use_case: input.topic.label, angle: input.topic.angle, endpoints: input.topic.endpoints, mcp_tools: input.topic.mcp_tools ?? [] })}${input.topic.search ? `\nSEARCH PHRASE: readers look for "${input.topic.search}". Use it, or its words in a natural order, once in the title and once in the first paragraph; nowhere else on purpose.` : ""}${product.claimCheck ? `\nPROOF: a second reader must prove every sentence that names ${product.name}, a call, a field or a number by quoting FACTS or API. Say what they say, in their terms, with their conditions. No absolute words ("never", "instantly", "always") that they do not use, and no results, savings or customers.` : ""}\nFACTS: ${JSON.stringify(facts)}\nAPI:\n${trackerApiSummary(input.bundle)}`;
       if (task === "repair_source") user += `\n\nYOUR DRAFT:\n${JSON.stringify(input.draft)}\n\nThe checks found these problems; fix every one and keep the rest:\n- ${input.problems.join("\n- ")}`;
       return { system, user, maxOutputTokens: MAX_OUT.source, json: true, thinkingLevel: THINK.source };
     }
@@ -172,6 +173,10 @@ export function requestFor(task, input) {
       system: 'Compare two English developer articles: SOURCE and BACK (a translation of SOURCE translated back). Do they say the same things: the same facts, numbers, steps and warnings? Code blocks are left out of both. Wording may differ. Answer with JSON only: {"score": number from 0 to 1, "same_meaning": boolean, "differences": [at most 3 short strings]}. same_meaning is false if any fact, number or step differs or is missing.',
       user: `SOURCE:\n${input.source}\n\nBACK:\n${input.back}`, maxOutputTokens: MAX_OUT.score, json: true, thinkingLevel: THINK.score,
     };
+  }
+  if (task === "claims") {
+    return { system: CLAIMS_SYSTEM, user: `EVIDENCE:\n${input.evidence}\n\nSTATEMENTS:\n${input.statements.map((s) => JSON.stringify({ id: s.id, kind: s.kind, text: s.text })).join("\n")}`,
+      maxOutputTokens: MAX_OUT.claims, json: true, thinkingLevel: THINK.claims };
   }
   if (task === "social") {
     const extraNoAI = product.forbidAIWord ? ' NEVER write "AI" or "人工知能" in the post text.' : "";
@@ -201,6 +206,7 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
   const social = readJSON(socialFile, {});
   const socialWanted = (prod.social === false ? [] : SOCIAL).flatMap((ch) => Object.keys(MATRIX[ch]).filter((l) => langs.includes(l) && (prod.requireLanguageGate === false || langState(state, l) === "passed")).map((l) => `${ch}:${l}`));
   const missing = langs.filter((l) => !day().some((i) => i.lang === l));
+  const claimsPending = () => { const en = day().find((i) => i.lang === "en"); return Boolean(prod.claimCheck && en && en.meta.approved !== true && !en.meta.claims?.checked); };
   const btPending = day().filter((i) => i.lang !== "en" && (i.meta.back_translation?.required && !i.meta.back_translation?.checked));
   const socialMissing = socialWanted.filter((k) => !social[k]);
   const result = { written: [], skipped: [], cost: null, product: prod.id };
@@ -213,7 +219,7 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
     log(`Dry run: ${date} [${prod.id}], topic ${topic}; would write ${missing.length ? missing.join(", ") : "nothing new"}; ${socialMissing.length} social posts; at most ${calls} writer calls, never past US$${meter.capUsd.toFixed(2)} for the day. Nothing called, nothing changed.`);
     return { ...result, dryRun: true, topic, missing, socialMissing };
   }
-  if (!missing.length && !btPending.length && !socialMissing.length) {
+  if (!missing.length && !btPending.length && !socialMissing.length && !claimsPending()) {
     log(`${date}: every item and post is written already; nothing to do.`);
     recheck({ contentDir, date, bundle, state, all, langs, productId: prod.id, log });
     return result;
@@ -272,6 +278,40 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
     }
   }
 
+  // 1b. every claim proven from the facts, for a product that asks for it: the sentences that are not go back to the
+  //     writer twice; what still stands unproven holds the article
+  if (claimsPending()) {
+    const judge = async (it) => {
+      const statements = statementsOf({ title: it.meta.title, description: it.meta.description, body: it.body });
+      const evidence = evidenceText(bundle, [it.body, ...(topics.find((t) => t.id === it.meta.topic)?.endpoints ?? [])]);
+      const problems = claimProblems(statements, parseJSON(await ask("claims", { statements, evidence, product: prod }), "claims").answers, evidence, prod);
+      return { pass: !problems.length, checked: true, on: date, sha: claimsSha(it), statements: statements.length, problems };
+    };
+    const enCtx = { bundle, languageState: { languages: { en: { state: "passed" } } } };
+    const mechanical = (it) => { const c = checkItem(it, enCtx); return c.reasons.filter((r) => !/^(?:claims|review): /.test(r)); };
+    const topic = topics.find((t) => t.id === en.meta.topic);
+    try {
+      en.meta.claims = await judge(en);
+      for (let round = 1; !en.meta.claims.pass && topic && missing.includes("en") && round <= 2; round++) {
+        log(`${date} en: ${en.meta.claims.problems.length} of ${en.meta.claims.statements} statements not proven; repair ${round} of 2`);
+        let draft = { title: en.meta.title, description: en.meta.description, slug: en.meta.slug, body_markdown: en.body }, problems = [...en.meta.claims.problems, ...mechanical(en)], fixed;
+        for (let i = 0; i < 2; i++) { // a repair that breaks another check gets one more try
+          draft = parseJSON(await ask("repair_source", { topic, bundle, date, product: prod, draft, problems: repairProblems(problems.map((p) => (/^not proven/.test(p) ? `${p}: say only what FACTS or API state, or take the sentence out` : p))) }), "article");
+          fixed = { ...en, body: String(draft.body_markdown ?? ""), meta: { ...en.meta, title: one(draft.title), description: one(draft.description) } };
+          problems = mechanical(fixed);
+          if (!problems.length) break;
+        }
+        if (problems.length > mechanical(en).length) continue;
+        fixed.meta.claims = await judge(fixed);
+        if (fixed.meta.claims.problems.length <= en.meta.claims.problems.length) { en.body = fixed.body; en.meta = fixed.meta; }
+      }
+    } catch (e) { skip("claim check", e); }
+    if (en.meta.claims) {
+      writeIfChanged(en.file, itemText(en.meta, en.body));
+      log(en.meta.claims.pass ? `${date} en: all ${en.meta.claims.statements} statements proven from the facts` : `${date} en: ${en.meta.claims.problems.length} of ${en.meta.claims.statements} statements not proven`);
+    }
+  }
+
   // 2. translations
   for (const lang of langs.filter((l) => l !== "en" && !day().some((i) => i.lang === l))) {
     try {
@@ -320,11 +360,19 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
     if (!it) continue;
     try {
       const out = parseJSON(await ask("social", { lang, channels, date, slug: it.meta.slug, title: it.meta.title, body: it.body, product: prod }), "posts");
+      let unproven = {};
+      if (prod.claimCheck) { // the article is the proof: a post may say only what it says
+        const statements = postStatements(Object.fromEntries(channels.map((ch) => [ch, one(out.posts?.[ch])])));
+        const evidence = `${it.meta.title}\n${it.meta.description}\n${it.body}`;
+        const answers = parseJSON(await ask("claims", { statements, evidence, product: prod }), "claims").answers;
+        unproven = Object.fromEntries(statements.map((s) => [s.channel, claimProblems([s], answers, evidence, prod)]));
+      }
       for (const ch of channels) {
         const core = one(out.posts?.[ch]);
         const url = pageUrl(lang, it.meta.slug, prod.blogSite);
         const text = `${core}\n\n${AI_LABEL[lang]}\n${url}?ref=${ch}`;
         const c = checkSocial({ channel: ch, lang, text, core, url }, { bundle, record: hashes.posts, languageState: state });
+        if (unproven[ch]?.length) { c.pass = false; c.reasons.push(...unproven[ch]); }
         social[`${ch}:${lang}`] = { text, ok: c.pass, reasons: c.reasons };
         if (c.pass) hashes.posts.push({ key: `${ch}:${lang}`, date, sig: c.sig });
         else log(`${date} ${ch}:${lang} post refused: ${c.reasons.join("; ")}`);

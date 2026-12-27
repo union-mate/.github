@@ -5,6 +5,8 @@
  *
  *   node scripts/daily/publish.mjs              # today's items (UTC); DRY_RUN=1: what would be posted, no call, no change
  *   node scripts/daily/publish.mjs intent       # marks today's X and LinkedIn posts (commit before publishing)
+ *                                               # LATE_DAYS=6: the articles of the last 6 days instead of today's (a
+ *                                               # product with postWhenLive, once its site has the pages)
  *   node scripts/daily/publish.mjs pastepack    # content/paste-pack/<ISO week>.md for Juejin, CSDN and Velog
  *
  * An item is posted only when every check passes again now (so a hand-edited `publish: true` changes nothing), its
@@ -39,6 +41,16 @@ export function capAllows({ items, channel, lang, date }) {
   return { ok: true };
 }
 
+/** Whether an article's page answers: a product with postWhenLive links to no page that is not there yet. */
+export async function pageLive(url, fetch = globalThis.fetch) {
+  try { const r = await fetch(url, { signal: AbortSignal.timeout(20_000) }); return r.status === 200; } catch { return false; }
+}
+async function livePages(d, resolveBundle, fetch) {
+  const live = new Map();
+  for (const it of d.todays) if (resolveBundle(it).product?.postWhenLive && it.meta.publish === true) live.set(it.lang, await pageLive(pageUrl(it.lang, it.meta.slug, blogSiteOf(it)), fetch));
+  return live;
+}
+
 /** Where an article's product serves its articles; undefined for the shared site. */
 const blogSiteOf = (it) => (Object.hasOwn(PRODUCTS, it.meta.product || "brain") ? PRODUCTS[it.meta.product || "brain"].blogSite : undefined);
 
@@ -54,7 +66,7 @@ function makeBundleResolver(bundle, bundleFor) {
 }
 
 /** Whether one channel may post one language's item today, and what it would post; { skip } says why not. */
-function due({ ch, lang, todays, items, en, env, resolveBundle, state, social, hashes, date, ownMarker = false }) {
+function due({ ch, lang, todays, items, en, env, resolveBundle, state, social, hashes, date, on: postOn = date, live, ownMarker = false }) {
   const it = todays.find((i) => i.lang === lang);
   if (!it) return { skip: "no item today" };
   if (PRODUCTS[it.meta.product || "brain"]?.social === false) return { skip: "off: this product's articles go to its own site only" };
@@ -63,10 +75,11 @@ function due({ ch, lang, todays, items, en, env, resolveBundle, state, social, h
   const itemBundle = resolveBundle(it);
   const c = checkItem(it, { bundle: itemBundle, languageState: state, source: en, titles: titlesBefore(items, it) });
   if (!c.pass) return { skip: `checks failed: ${Object.entries(c.results).filter(([, v]) => v === "fail").map(([k]) => (k === "gate" ? `gate (language ${langState(state, lang)})` : k)).join(", ")}` };
+  if (itemBundle.product?.postWhenLive && !live?.get(lang)) return { skip: "its page is not live yet: the later run posts it" };
   const rec = it.meta.published?.[ch.id];
   if (rec?.url) return { skip: `already posted: ${rec.url}` };
   if (rec?.pending && !ownMarker) return { skip: `marked as being posted by run ${rec.run} on ${rec.at}, with no URL recorded: it may be on ${ch.id} already. Check the account by hand, then set its url (and keep at) or delete the marker.` };
-  if (!ownMarker) { const cap = capAllows({ items, channel: ch.id, lang, date }); if (!cap.ok) return { skip: cap.reason }; }
+  if (!ownMarker) { const cap = capAllows({ items, channel: ch.id, lang, date: postOn }); if (!cap.ok) return { skip: cap.reason }; }
   const url = pageUrl(lang, it.meta.slug, blogSiteOf(it));
   let text;
   if (ch.kind === "social") {
@@ -90,28 +103,28 @@ function load(contentDir, date, productId) {
 /** Channels that cannot list the account's own posts (X, LinkedIn) post only under a marker committed first:
  *  published.<channel> = { pending: true, at, run }. The workflow commits the markers, then publishes with the same
  *  RUN_ID; a marker from another run blocks the post until a person checks the channel. */
-export async function markIntents({ contentDir, date, env = process.env, bundle, bundleFor, productId, runId, dryRun = false, log = () => {}, channels = CHANNELS }) {
+export async function markIntents({ contentDir, date, on = date, env = process.env, fetch = globalThis.fetch, bundle, bundleFor, productId, runId, dryRun = false, log = () => {}, channels = CHANNELS }) {
   if (!runId) throw new Error("RUN_ID is not set: markers need the run's id");
   const d = load(contentDir, date, productId);
   const resolveBundle = makeBundleResolver(bundle, bundleFor);
-  const marked = [];
+  const marked = [], live = await livePages(d, resolveBundle, fetch);
   for (const ch of channels.filter((c) => !c.find)) {
     for (const lang of Object.keys(MATRIX[ch.id] ?? {})) {
-      const x = due({ ch, lang, ...d, env, resolveBundle, date });
+      const x = due({ ch, lang, ...d, env, resolveBundle, date, on, live });
       if (x.skip) { log(`skip ${ch.id}:${lang}: ${x.skip}`); continue; }
       marked.push({ channel: ch.id, lang });
       if (dryRun) { log(`Dry run: would mark ${ch.id}:${lang} as being posted.`); continue; }
-      updateItem(x.it, { published: { ...(x.it.meta.published ?? {}), [ch.id]: { pending: true, at: date, run: runId } } });
+      updateItem(x.it, { published: { ...(x.it.meta.published ?? {}), [ch.id]: { pending: true, at: on, run: runId } } });
       log(`marked ${ch.id}:${lang} as being posted (run ${runId})`);
     }
   }
   return { marked };
 }
 
-export async function publishDay({ contentDir, date, env = process.env, fetch = globalThis.fetch, dryRun = false, log = () => {}, bundle, bundleFor, productId, channels = CHANNELS, runId = "" }) {
+export async function publishDay({ contentDir, date, on = date, env = process.env, fetch = globalThis.fetch, dryRun = false, log = () => {}, bundle, bundleFor, productId, channels = CHANNELS, runId = "" }) {
   const d = load(contentDir, date, productId);
   const resolveBundle = makeBundleResolver(bundle, bundleFor);
-  const hidden = secretValues(env);
+  const hidden = secretValues(env), live = await livePages(d, resolveBundle, fetch);
   const r = { posted: [], skipped: [], errors: [], wouldPost: [] };
   const skip = (channel, lang, reason) => { r.skipped.push({ channel, lang, reason }); log(`skip ${channel}:${lang}: ${reason}`); };
   const fail = (channel, lang, e) => { const error = redact(String(e?.message ?? e), hidden); r.errors.push({ channel, lang, error }); log(`FAILED ${channel}:${lang}: ${error}`); };
@@ -120,7 +133,7 @@ export async function publishDay({ contentDir, date, env = process.env, fetch = 
   const record = (it, ch, rec) => updateItem(it, { published: { ...(it.meta.published ?? {}), [ch]: rec } });
 
   // Records lost in the last 6 days (a run that posted but could not commit): read back from the channel's own list.
-  if (!dryRun) for (const ch of channels.filter((c) => c.find)) {
+  if (!dryRun && on === date) for (const ch of channels.filter((c) => c.find)) {
     for (const lang of Object.keys(MATRIX[ch.id] ?? {})) {
       if (ch.enabled(env, lang) !== true) continue;
       for (const it of d.items.filter((i) => i.lang === lang && i.date < date && i.date >= addDays(date, -6) && i.meta.publish === true && !i.meta.published?.[ch.id])) {
@@ -138,21 +151,21 @@ export async function publishDay({ contentDir, date, env = process.env, fetch = 
       const it0 = d.todays.find((i) => i.lang === lang);
       const rec = it0?.meta.published?.[ch.id];
       const ownMarker = Boolean(!ch.find && rec?.pending && runId && rec.run === runId);
-      if (!ch.find && !ownMarker && !rec && !dryRun) { const x0 = due({ ch, lang, ...d, env, resolveBundle, date }); skip(ch.id, lang, x0.skip ?? "needs a committed marker first (publish.mjs intent), so a lost record can never post it twice"); continue; }
-      const x = due({ ch, lang, ...d, env, resolveBundle, date, ownMarker });
+      if (!ch.find && !ownMarker && !rec && !dryRun) { const x0 = due({ ch, lang, ...d, env, resolveBundle, date, on, live }); skip(ch.id, lang, x0.skip ?? "needs a committed marker first (publish.mjs intent), so a lost record can never post it twice"); continue; }
+      const x = due({ ch, lang, ...d, env, resolveBundle, date, on, live, ownMarker });
       if (x.skip) { skip(ch.id, lang, x.skip); continue; }
       if (dryRun) { r.wouldPost.push({ channel: ch.id, lang, url: x.url }); log(`Dry run: would post ${date} ${lang} to ${ch.id} (${x.url}), unless the channel already has it.`); continue; }
       const ctx = { item: x.it, lang, url: x.url, text: x.text, env, fetch, date, cache: cache(ch.id, lang) };
       try {
         const found = ch.find ? await ch.find(ctx) : null;
         if (found) {
-          record(x.it, ch.id, { url: found, at: date, recovered: true });
+          record(x.it, ch.id, { url: found, at: on, recovered: true });
           r.posted.push({ channel: ch.id, lang, url: found, recovered: true });
           log(`${ch.id}:${lang} was already there: recorded ${found}`);
           continue;
         }
         const made = await ch.post(ctx);
-        record(x.it, ch.id, { url: made.url, at: date });
+        record(x.it, ch.id, { url: made.url, at: on });
         r.posted.push({ channel: ch.id, lang, url: made.url });
         log(`posted ${ch.id}:${lang}: ${made.url}`);
       } catch (e) { fail(ch.id, lang, e); }
@@ -206,10 +219,16 @@ async function main() {
   const productId = configured?.id;
   if (configured?.social === false) { log(`${configured.name}: articles go to its own site only; no channel is called.`); return; }
   if (cmd === "pastepack") { await pastePack({ contentDir, date, dryRun, log, bundle, productId }); return; }
-  if (cmd === "intent") { await markIntents({ contentDir, date, dryRun, log, bundle, productId, runId: runId || (dryRun ? "dry-run" : "") }); return; }
+  const late = Number(process.env.LATE_DAYS || 0);
+  if (!Number.isInteger(late) || late < 0 || late > 30) throw new Error("LATE_DAYS: a number of days, 30 at most");
+  if (late && !configured?.postWhenLive) { log("This product posts on the day itself: nothing to do."); return; }
+  const written = new Set(loadItems(join(contentDir, "daily")).map((i) => i.date));
+  const dates = late ? Array.from({ length: late + 1 }, (_, i) => addDays(date, i - late)).filter((d) => written.has(d)) : [date];
+  if (cmd === "intent") { for (const d of dates) await markIntents({ contentDir, date: d, on: date, dryRun, log, bundle, productId, runId: runId || (dryRun ? "dry-run" : "") }); return; }
   if (cmd) { console.error("usage: publish.mjs [intent | pastepack]"); process.exit(2); }
-  const r = await publishDay({ contentDir, date, dryRun, log, bundle, productId, runId });
-  if (r.errors.length) { log(`${r.errors.length} channel posts failed (above); the others went out.`); process.exitCode = 1; }
+  const errors = [];
+  for (const d of dates) errors.push(...(await publishDay({ contentDir, date: d, on: date, dryRun, log, bundle, productId, runId })).errors);
+  if (errors.length) { log(`${errors.length} channel posts failed (above); the others went out.`); process.exitCode = 1; }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

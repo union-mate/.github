@@ -109,8 +109,14 @@ Any service/product repository publishes verified developer tutorials into the s
    - Any external channel secrets you want enabled (`DEVTO_API_KEY`, `QIITA_TOKEN`, `BSKY_*`, `MASTODON_*`, etc.)
 4. **Register the product ID in `ains-brain-console` (`shared/products.json`):**
    - `site/plugins/blog/posts.mjs` validates `product` front matter against `shared/products.json` (`console.param`) so every blog article's `Start free` CTA links to `?product=<id>`. Add your new service entry to `shared/products.json` before `ops/daily-site.sh` syncs its articles to `dev-brain.ai-no-te.io/blog/`.
-5. **Test safely before waiting for cron:**
+5. **Optional settings in `blog/product.json`** (each off when absent, so other products are unchanged):
+   - `"claimCheck": true`: every sentence and sample must be proven. A second reader quotes the product's facts for each statement; `scripts/daily/claims.mjs` checks that each quote stands in the facts and has the sentence's numbers. Samples must also have the shape the API description gives. Unproven sentences go back to the writer twice; what still stands holds the article. A post must be proven by its article. Adds about three writer calls.
+   - `"review": "held"`: an article its checks hold back is offered as a pull request in the content repository; merging publishes it. `"all"`: every article waits for that. Default `"none"`.
+   - `"postWhenLive": true`: channels link to an article only once its page answers. Schedule a daily run with `task: post` after the site's deploy.
+   - A topic's `search`: the phrase readers look for, used once in the title and first paragraph.
+6. **Test safely before waiting for cron:**
    - Run **Actions → My Service Articles → Run workflow** with `dry_run: true` first to verify facts, topic selection, and SSH checkout cleanly.
+   - `task: preview` with `dry_run: false` writes and checks the next article and shows it in the log. Nothing is committed or posted; it costs one article's writer calls.
 
 ## 3. Reusable Weekly Dependency & Security Upgrader for SDKs (`.github/workflows/weekly-deps.yml`)
 

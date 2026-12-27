@@ -3,6 +3,7 @@
 // environment and is never written into an article or a record.
 import { DEFAULT_PRICE_IN_PER_M, DEFAULT_PRICE_OUT_PER_M, DAILY_CAP_USD, DEFAULT_WRITER_MODEL, PRICE_TABLE, THINKING_ALLOWANCE, pageUrl, SITE } from "./config.mjs";
 import { redact } from "./channels/http.mjs";
+import { numberTokens } from "./bundle.mjs";
 
 export class CostCapError extends Error {}
 
@@ -206,7 +207,7 @@ function fakeSource(input) {
 
 /** A writer that needs no network: it builds a passing article from the bundle, "translates" by copying, scores
  *  back-translations with backScore, and writes varied social posts (or socialText()). Records each call. */
-export function fakeWriter({ usage = { promptTokenCount: 2000, candidatesTokenCount: 800 }, backScore = 0.95, socialText, modelVersion } = {}) {
+export function fakeWriter({ usage = { promptTokenCount: 2000, candidatesTokenCount: 800 }, backScore = 0.95, socialText, modelVersion, claims } = {}) {
   const calls = [];
   return {
     calls,
@@ -218,7 +219,11 @@ export function fakeWriter({ usage = { promptTokenCount: 2000, candidatesTokenCo
       else if (task === "translate" || task === "repair_translate") out = JSON.stringify({ title: `[${input.lang}] ${input.source.title}`, description: input.source.description, body_markdown: input.source.body });
       else if (task === "back") out = input.text;
       else if (task === "score") out = JSON.stringify({ score: backScore, same_meaning: backScore >= 0.8, differences: [] });
-      else if (task === "social") {
+      else if (task === "claims") {
+        // proven by the first line of the evidence that has every number of the statement, or as many lines as it takes
+        const lines = input.evidence.split("\n").map((l) => l.trim()).filter((l) => l.length >= 20);
+        out = JSON.stringify({ answers: input.statements.map((s) => claims?.(s) ?? { id: s.id, verdict: "proven", quotes: [lines[0], ...numberTokens(s.text).map((n) => lines.find((l) => numberTokens(l).includes(n))).filter(Boolean)] }) });
+      } else if (task === "social") {
         const posts = {};
         for (const ch of input.channels) {
           if (socialText) { posts[ch] = socialText(ch, input.lang); continue; }
