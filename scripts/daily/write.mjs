@@ -122,10 +122,11 @@ function trackerApiSummary(bundle) {
 const TRACKER_RULES = (slug, product) => {
   const apiKeyEnv = product.apiKeyEnv ?? "AINS_API_KEY";
   const site = product.site ?? SITE;
+  const scenario = product.scenario ?? `a short concrete team or agent-workflow scenario, why naive task coordination breaks down, how the ${product.name} API handles it`;
   return `Rules (a program checks every one; an article that breaks one is not published):
 1. State only facts found in FACTS or API. Every number, price, status code, date, endpoint and field name you write must appear there exactly as given. Do not compute or round new numbers. Do not invent customers, results or quotes.
-2. Tutorial form, 600 to 900 words of prose (code not counted): a short concrete team or agent-workflow scenario, why naive task coordination breaks down, how the ${product.name} API handles it, one \`\`\`bash code block with runnable curl calls and one \`\`\`json block showing a real response or payload, how to wire it into a team or agent loop, and a closing "## Try it" section that ends with the link ${product.ctaUrl(slug)}
-3. Use "## " headings. Only \`\`\`bash and \`\`\`json code blocks are allowed (no TypeScript, Python or HTML blocks). Every bash line must be either \`export ${apiKeyEnv}=ainsb_test_...\` or a \`curl\` call targeting ${product.apiBase}/... (no pipes, no && or ; chaining, no subshells other than $(uuidgen)). Every JSON field in curl -d bodies and \`\`\`json blocks must exist in the API schemas. Put any bash comment on its own line starting with #. Keep strings in code in English.
+2. Tutorial form, 600 to 900 words of prose (code not counted): ${scenario}, one \`\`\`bash code block with runnable curl calls and one \`\`\`json block showing a real response or payload, how to wire it into a team or agent loop, and a closing "## Try it" section that ends with the link ${product.ctaUrl(slug)}
+3. Use "## " headings. Only \`\`\`bash and \`\`\`json code blocks are allowed (no TypeScript, Python or HTML blocks). Every bash line must be either \`export ${apiKeyEnv}=${product.apiKeyExample ?? "ainsb_test_..."}\` or a \`curl\` call targeting ${product.apiBase}/... (no pipes, no && or ; chaining, no subshells other than $(uuidgen)). Every JSON field in curl -d bodies and \`\`\`json blocks must exist in the API schemas. Put any bash comment on its own line starting with #. Keep strings in code in English.
 4. Never use these words in any form: ${bannedExamplesFor(product)}.${product.forbidAIWord ? ' NEVER write the word "AI" anywhere in the title, description or article body.' : ""} Name no company, vendor, engine or product other than ${product.name}.
 5. Do not mention human languages, translation or locales at all.
 6. Links: only ${site}/... and ${product.apiBase}/... (only inside curl calls) and nothing else. For example origins or domains (such as embed \`origin\`), use ${site} — never write example.com, acme.com or any third-party domain name, even without https://.
@@ -203,7 +204,7 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
   const day = () => all.filter((i) => i.date === date);
   const socialFile = join(dayDir, "social.json"), costFile = join(dayDir, "cost.json");
   const social = readJSON(socialFile, {});
-  const socialWanted = SOCIAL.flatMap((ch) => Object.keys(MATRIX[ch]).filter((l) => langs.includes(l) && (prod.requireLanguageGate === false || langState(state, l) === "passed")).map((l) => `${ch}:${l}`));
+  const socialWanted = (prod.social === false ? [] : SOCIAL).flatMap((ch) => Object.keys(MATRIX[ch]).filter((l) => langs.includes(l) && (prod.requireLanguageGate === false || langState(state, l) === "passed")).map((l) => `${ch}:${l}`));
   const missing = langs.filter((l) => !day().some((i) => i.lang === l));
   const claimsPending = () => { const en = day().find((i) => i.lang === "en"); return Boolean(prod.claimCheck && en && en.meta.approved !== true && !en.meta.claims?.checked); };
   const btPending = day().filter((i) => i.lang !== "en" && (i.meta.back_translation?.required && !i.meta.back_translation?.checked));

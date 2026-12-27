@@ -91,6 +91,11 @@ export function loadProductConfig(configPath) {
     claimCheck: raw.claimCheck === true,
     review,
     postWhenLive: raw.postWhenLive === true,
+    // false: articles go to the product's own site only; no post is written and no channel is called
+    social: raw.social !== false,
+    // what the article's story is about, in the writer's instructions (default: a team's or agents' task list)
+    ...(typeof raw.scenario === "string" && raw.scenario.trim() ? { scenario: raw.scenario.trim() } : {}),
+    ...(typeof raw.apiKeyExample === "string" && /^[A-Za-z0-9_.-]+$/.test(raw.apiKeyExample) ? { apiKeyExample: raw.apiKeyExample } : {}),
     factsDir: () => factsPath,
     topicsFile: () => topicsPath,
     ...(sdkEntry ? { sdkEntry } : {}),

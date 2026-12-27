@@ -232,7 +232,7 @@ export function loadProductBundle(repo, productId = "brain", factsDir) {
     raw.product.webhooks?.events, raw.product.webhooks?.headers,
     raw.product.embed?.views, raw.product.embed?.scopes, raw.product.embed?.sdk_functions, raw.product.embed?.handle_methods,
     raw.product.embed?.events, raw.product.embed?.commands, raw.product.embed?.theme_tokens,
-    raw.product.error_details, raw.limits.error_codes, raw.limits.error_data_states,
+    raw.product.error_details, raw.product.names, raw.limits.error_codes, raw.limits.error_data_states,
     raw.limits.identifiers?.actor_kinds, raw.limits.team?.roles,
     Object.keys(raw.prices.ops ?? {}),
   ]) {
