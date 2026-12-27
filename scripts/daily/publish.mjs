@@ -41,7 +41,6 @@ export function capAllows({ items, channel, lang, date }) {
   return { ok: true };
 }
 
-/** Where an article's product serves its articles; undefined for the shared site. */
 /** Whether an article's page answers: a product with postWhenLive links to no page that is not there yet. */
 export async function pageLive(url, fetch = globalThis.fetch) {
   try { const r = await fetch(url, { signal: AbortSignal.timeout(20_000) }); return r.status === 200; } catch { return false; }
@@ -52,6 +51,7 @@ async function livePages(d, resolveBundle, fetch) {
   return live;
 }
 
+/** Where an article's product serves its articles; undefined for the shared site. */
 const blogSiteOf = (it) => (Object.hasOwn(PRODUCTS, it.meta.product || "brain") ? PRODUCTS[it.meta.product || "brain"].blogSite : undefined);
 
 function makeBundleResolver(bundle, bundleFor) {
