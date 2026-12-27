@@ -262,6 +262,7 @@ function restHttpCodeProblems(body, bundle, { requireSample = false, calls } = {
       if (parsed.error) { out.push(`shell command refused: ${parsed.error}`); continue; }
       const toks = parsed.tokens;
       let explicitMethod = null, data = null, urlTok = null, bad = false;
+      const headers = [];
       for (let i = 1; i < toks.length; i++) {
         const tok = toks[i];
         if (tok === "-X" || tok === "--request") {
@@ -270,7 +271,7 @@ function restHttpCodeProblems(body, bundle, { requireSample = false, calls } = {
           else explicitMethod = next;
           continue;
         }
-        if (tok === "-H" || tok === "--header") { if (i + 1 >= toks.length) { out.push("curl -H missing header"); bad = true; } else i++; continue; }
+        if (tok === "-H" || tok === "--header") { if (i + 1 >= toks.length) { out.push("curl -H missing header"); bad = true; } else headers.push(toks[++i]); continue; }
         if (tok === "-d" || tok === "--data" || tok === "--data-raw") {
           if (i + 1 >= toks.length) { out.push("curl -d missing body"); bad = true; }
           else if (data !== null) { out.push("curl may pass at most one -d body"); bad = true; i++; }
@@ -304,7 +305,7 @@ function restHttpCodeProblems(body, bundle, { requireSample = false, calls } = {
         for (const n of numberTokens(v)) if (!bundle.numberOk(n)) out.push(`curl query number not in the facts: ${n}`);
       }
       samples++;
-      calls?.push({ method, path: u.pathname, data });
+      calls?.push({ method, path: u.pathname, data, headers });
       if (data !== null) {
         try {
           const parsedBody = JSON.parse(data);
@@ -354,7 +355,9 @@ export function shapeProblems(body, bundle) {
   const opOf = (method, path) => { const e = bundle.endpoints.find((x) => x.method === method && x.path === path) ?? bundle.endpoints.find((x) => x.method === method && x.re.test(path)); return e && bundle.raw.openapi.paths[e.path][method.toLowerCase()]; };
   const parse = (t) => { try { return JSON.parse(t); } catch { return undefined; } }; // the code check says so
   const ops = new Set();
+  const auth = `Authorization: Bearer $${bundle.product?.apiKeyEnv || "AINS_API_KEY"}`;
   for (const c of calls) {
+    if (!c.headers.includes(auth)) out.push(`${c.method} ${c.path} is sent without the header "${auth}"`);
     const op = opOf(c.method, c.path), req = schemaOf(op?.requestBody), sent = c.data === null ? undefined : parse(c.data);
     if (op) ops.add(op);
     if (!req || !sent || typeof sent !== "object") continue;

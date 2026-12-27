@@ -89,12 +89,13 @@ test("only a real quote that has the statement's numbers proves it", () => {
 });
 
 test("a sample must have the shape of its call", () => {
-  const curl = (path, body) => `\`\`\`bash\ncurl -X POST https://projects.ai-no-te.io${path} -d '${JSON.stringify(body)}'\n\`\`\``;
+  const curl = (path, body) => `\`\`\`bash\ncurl -X POST https://projects.ai-no-te.io${path} -H "Authorization: Bearer $${bundle.product.apiKeyEnv ?? "AINS_API_KEY"}" -d '${JSON.stringify(body)}'\n\`\`\``;
   const json = (x) => `\n\n\`\`\`json\n${JSON.stringify(x)}\n\`\`\``;
   const next = "/tracker/v1/items/assign-next";
   assert.deepEqual(shapeProblems(curl(next, { filter: { project_id: "APP" } }) + json({ item: { id: "APP-1", status: "backlog", version: 3 } }), bundle), []);
   assert.match(shapeProblems(curl(next, {}) + json({ id: "APP-1", status: "backlog" }), bundle).join(), /no field id/, "the answer's envelope is missing");
   assert.match(shapeProblems(curl(next, { filter: "APP" }), bundle).join(), /filter is an object/);
+  assert.match(shapeProblems(curl(next, {}).replace("Bearer $AINS_API_KEY", "***"), bundle).join(), /without the header/);
   assert.match(shapeProblems(curl("/tracker/v1/projects", { key: "APP" }), bundle).join(), /needs name/);
   assert.match(shapeProblems(curl(next, {}) + json({ item: { version: null } }), bundle).join(), /version is an integer in the API, not null/);
 });
