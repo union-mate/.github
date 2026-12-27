@@ -111,6 +111,9 @@ test("a sample must have the shape of its call", () => {
   assert.match(shapeProblems(curl(next, {}).replace("Bearer $AINS_API_KEY", "***"), bundle).join(), /without the header/);
   assert.match(shapeProblems(curl("/tracker/v1/projects", { key: "APP" }), bundle).join(), /needs name/);
   assert.match(shapeProblems(curl(next, {}) + json({ item: { version: null } }), bundle).join(), /version is an integer in the API, not null/);
+  const rpc = { jsonrpc: "2.0", id: 1 };
+  assert.match(shapeProblems(json({ ...rpc, result: { item: { id: "APP-1" } } }), bundle).join(), /MCP answer/, "an invented protocol answer");
+  assert.deepEqual(shapeProblems(json({ ...rpc, method: "tools/list" }), bundle), []);
 });
 
 test("a proven article is published in both languages; the search phrase reaches the writer", async () => {

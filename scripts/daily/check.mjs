@@ -370,7 +370,8 @@ export function shapeProblems(body, bundle) {
   const known = [...ops].flatMap((op) => [...Object.values(op.responses ?? {}).map(schemaOf), schemaOf(op.requestBody)]).concat(schemas.Error).filter(Boolean);
   for (const b of codeBlocks(body).filter((x) => x.lang === "json")) {
     const val = parse(b.code);
-    if (val === undefined || val?.jsonrpc || val?.mcpServers) continue; // protocol messages and client settings are not in the API description
+    if (val?.jsonrpc && (Object.hasOwn(val, "result") || Object.hasOwn(val, "error"))) { out.push("the json sample shows an MCP answer, and the facts do not give its shape: say in words what the tool returns, and remove the sample"); continue; }
+    if (val === undefined || val?.jsonrpc || val?.mcpServers) continue; // requests of the protocol and client settings are not in the API description
     if (unlisted || !known.length) continue;
     const tries = known.map((s) => misfit(val, s, schemas)).sort((x, y) => x.length - y.length);
     if (tries[0].length) out.push(`the json sample is not what any call in the article sends or answers: ${tries[0].slice(0, 3).join("; ")}`);
