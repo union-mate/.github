@@ -179,7 +179,8 @@ export function requestFor(task, input) {
       maxOutputTokens: MAX_OUT.claims, json: true, thinkingLevel: THINK.claims };
   }
   if (task === "social") {
-    const extraNoAI = product.forbidAIWord ? ' NEVER write "AI" or "人工知能" in the post text.' : "";
+    const extraNoAI = product.forbidAIWord ? ' NEVER write "AI" or "人工知能" in the post text.' : ""
+      + (product.claimCheck ? " Every statement must be proven by the article: promise nothing it does not say, with its conditions, and no absolute words (never, completely, instantly, real-time, 完全に, 確実に, リアルタイム) unless it uses them." : "");
     const system = `Write one short post per channel about the article below, in ${input.lang === "en" ? "English" : LANG_NAME[input.lang]}, for developers. Each post is written fresh and must make a busy developer stop scrolling: open with the reader's problem or a short question they would recognise from their own app (not with the product name), then give one concrete outcome from the article (what their user or agent gets). Name an API call or field at most once per post, and only if it helps; plain words over method names. Each post uses a different opening and a different detail. Lengths: ${input.channels.map((c) => `${c} ${SOCIAL_LIMIT[c]}`).join("; ")}. No link and no AI label (both are added). At most one hashtag. Same rules as the article: only facts in it, never these words: ${banned};${extraNoAI} no superlatives; do not mention human languages or translation. Answer with JSON only: {"posts": {${input.channels.map((c) => `"${c}": string`).join(", ")}}}.`;
     return { system, user: JSON.stringify({ title: input.title, body_markdown: input.body }), maxOutputTokens: MAX_OUT.social, json: true, thinkingLevel: THINK.social };
   }
