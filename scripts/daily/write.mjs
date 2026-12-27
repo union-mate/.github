@@ -23,7 +23,7 @@ import { loadProductBundle } from "./bundle.mjs";
 import { loadConfiguredProduct, productOf, productForDate } from "./products.mjs";
 import { checkItem, checkSocial, titlesBefore } from "./check.mjs";
 import { CostMeter, CostCapError, geminiWriter, fakeWriter, pricesFor } from "./writer.mjs";
-import { CLAIMS_SYSTEM, claimProblems, claimsSha, evidenceText, postStatements, statementsOf } from "./claims.mjs";
+import { CLAIMS_SYSTEM, claimsSha, judge as judgeClaims, evidenceText, short as shortText, postStatements, statementsOf } from "./claims.mjs";
 import { BANNED_EXAMPLES, bannedExamplesFor } from "./rules.mjs";
 import { loadItems, itemFile, itemText, writeIfChanged, writeJSON, readJSON, updateItem, loadState, langState, loadHashes, hashesFile } from "./record.mjs";
 import { parseArticle } from "../content-queue.mjs";
@@ -175,7 +175,7 @@ export function requestFor(task, input) {
     };
   }
   if (task === "claims") {
-    return { system: CLAIMS_SYSTEM, user: `EVIDENCE:\n${input.evidence}\n\nSTATEMENTS:\n${input.statements.map((s) => JSON.stringify({ id: s.id, kind: s.kind, text: s.text })).join("\n")}`,
+    return { system: CLAIMS_SYSTEM, user: `EVIDENCE:\n${input.evidence}\n\nSTATEMENTS:\n${input.statements.map((s) => JSON.stringify({ id: s.id, kind: s.kind, text: s.text, ...(s.problem ? { your_last_answer: s.problem } : {}) })).join("\n")}${input.statements.some((s) => s.problem) ? "\n\nYou answered these before, but your quotes did not hold (your_last_answer). Judge them again, and copy each quote exactly as it stands in EVIDENCE, short and from one line." : ""}`,
       maxOutputTokens: MAX_OUT.claims, json: true, thinkingLevel: THINK.claims };
   }
   if (task === "social") {
@@ -245,6 +245,7 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
       result.cost = meter.toJSON();
     }
   };
+  const askClaims = (evidence) => async (statements) => parseJSON(await ask("claims", { statements, evidence, product: prod }), "claims").answers;
   const skip = (what, e) => { result.skipped.push({ what, reason: e.message }); log(`${date} ${what}: not written (${e.message})`); };
   const productMeta = prod.id !== "brain" ? { product: prod.id } : {};
 
@@ -285,7 +286,7 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
     const judge = async (it) => {
       const statements = statementsOf({ title: it.meta.title, description: it.meta.description, body: it.body });
       const evidence = evidenceText(bundle, [it.body, ...(topics.find((t) => t.id === it.meta.topic)?.endpoints ?? [])]);
-      const problems = claimProblems(statements, parseJSON(await ask("claims", { statements, evidence, product: prod }), "claims").answers, evidence, prod);
+      const problems = await judgeClaims(statements, evidence, prod, askClaims(evidence));
       return { pass: !problems.length, checked: true, on: date, sha: claimsSha(it), statements: statements.length, problems };
     };
     const enCtx = { bundle, languageState: { languages: { en: { state: "passed" } } } };
@@ -365,8 +366,8 @@ export async function writeDay({ contentDir, date, writer, bundle, topics, meter
       if (prod.claimCheck) { // the article is the proof: a post may say only what it says
         const statements = postStatements(Object.fromEntries(channels.map((ch) => [ch, one(out.posts?.[ch])])));
         const evidence = `${it.meta.title}\n${it.meta.description}\n${it.body}`;
-        const answers = parseJSON(await ask("claims", { statements, evidence, product: prod }), "claims").answers;
-        unproven = Object.fromEntries(statements.map((s) => [s.channel, claimProblems([s], answers, evidence, prod)]));
+        const problems = await judgeClaims(statements, evidence, prod, askClaims(evidence));
+        unproven = Object.fromEntries(statements.map((s) => [s.channel, problems.filter((p) => p.startsWith(`not proven: "${shortText(s.text)}"`))]));
       }
       for (const ch of channels) {
         const core = one(out.posts?.[ch]);

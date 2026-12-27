@@ -95,29 +95,44 @@ Answer with JSON only: {"answers": [{"id": number, "verdict": "proven" | "genera
 /** Text compared without the marks that a copy may change: quotes, backslashes, backticks and spacing. */
 const plain = (s) => String(s).replace(/[\\"'`“”‘’*]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 const valuesIn = (text) => new Set(numberTokens(text).flatMap(readings));
-const short = (s) => { const t = String(s).replace(/\s+/g, " ").trim(); return t.length > 160 ? `${t.slice(0, 157)}...` : t; };
+export const short = (s) => { const t = String(s).replace(/\s+/g, " ").trim(); return t.length > 160 ? `${t.slice(0, 157)}...` : t; };
 
 /** Whether a statement speaks of the product, so that "general" is not an answer. */
 const speaksOfProduct = (s, product) => s.toLowerCase().includes(product.name.toLowerCase()) || /`[^`]+`|\/v\d+\/|\b[a-z]+_[a-z_]+\b|\b(?:GET|POST|PUT|PATCH|DELETE)\b/.test(s) || numberTokens(s).length > 0;
 
-/** What the answers leave unproven: [] when every statement stands. */
-export function claimProblems(statements, answers, evidence, product) {
+/** What the answers leave unproven: [] when every statement stands. A statement that is itself a passage of the evidence
+ *  needs no quote. `misquoted` collects the statements called proven whose quotes do not carry them: the reader is asked
+ *  once more about those (reask), before the writer has to change a sentence that may be right. */
+export function claimProblems(statements, answers, evidence, product, misquoted = []) {
   const out = [], hay = plain(evidence);
   const byId = new Map((Array.isArray(answers) ? answers : []).map((a) => [Number(a?.id), a]));
   for (const s of statements) {
     const a = byId.get(s.id), bad = (why) => out.push(`not proven: "${short(s.text)}" (${why})`);
-    if (!a) { bad("not judged"); continue; }
+    if (s.kind !== "code" && plain(s.text).length >= 25 && hay.includes(plain(s.text).replace(/[.:!]$/, ""))) continue;
+    if (!a) { bad("not judged"); misquoted.push({ ...s, problem: "you gave no answer" }); continue; }
     if (a.verdict === "general") { if (s.kind === "code" || speaksOfProduct(s.text, product)) bad("says something about the product without proof"); continue; }
     if (a.verdict !== "proven") { bad(short(a.why || "the facts do not show it")); continue; }
     const quotes = (Array.isArray(a.quotes) ? a.quotes : []).map(String).filter((q) => plain(q).length >= 12);
     const real = quotes.filter((q) => hay.includes(plain(q)));
-    if (!real.length) { bad(quotes.length ? "the quoted proof is not in the facts" : "no proof quoted"); continue; }
+    if (!real.length) { misquoted.push({ ...s, problem: "no quote was found in EVIDENCE as you wrote it" }); bad(quotes.length ? "the quoted proof is not in the facts" : "no proof quoted"); continue; }
     if (s.kind === "code") continue; // its numbers are examples; the fact check reads them
     const have = valuesIn(real.join("\n"));
     const missing = numberTokens(s.text.replace(/https?:\/\/\S+/g, " ")).filter((n) => !readings(n).some((r) => have.has(r)));
+    if (missing.length) misquoted.push({ ...s, problem: `no quote has the number ${missing.join(", ")}` });
     if (missing.length) bad(`the quoted proof does not have the number ${missing.join(", ")}`);
   }
   return [...new Set(out)];
+}
+
+/** Asks the reader about every statement, and once more about those it misquoted: what is unproven after that. */
+export async function judge(statements, evidence, product, ask) {
+  const answers = await ask(statements), misquoted = [];
+  const problems = claimProblems(statements, answers, evidence, product, misquoted);
+  if (!misquoted.length) return problems;
+  const again = await ask(misquoted);
+  const byId = new Map((Array.isArray(answers) ? answers : []).map((a) => [Number(a?.id), a]));
+  for (const a of Array.isArray(again) ? again : []) if (misquoted.some((s) => s.id === Number(a?.id))) byId.set(Number(a.id), a);
+  return claimProblems(statements, [...byId.values()], evidence, product);
 }
 
 /** Social posts are proven by the article itself, which has already passed. */
