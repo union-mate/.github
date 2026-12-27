@@ -30,7 +30,7 @@ on:
       go_test_args:
         description: "Whitespace-separated arguments passed to `go test`"
         type: string
-        default: "-race ./..."
+        default: "-race -timeout 25m ./..."
       node_version:
         description: "Node.js version"
         type: string
@@ -64,7 +64,7 @@ jobs:
   weekly-service-deps:
     name: Weekly service dependency & security upgrade
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     concurrency:
       group: weekly-service-deps-${{ github.repository }}
       cancel-in-progress: false
