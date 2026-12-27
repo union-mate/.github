@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadProductBundle } from "./bundle.mjs";
 import { checkDay, checkItem, shapeProblems } from "./check.mjs";
-import { claimProblems, claimsSha, evidenceText, sentencesOf, statementsOf } from "./claims.mjs";
+import { claimProblems, claimsSha, evidenceText, judge, sentencesOf, statementsOf } from "./claims.mjs";
 import { loadProductConfig } from "./products.mjs";
 import { publishDay } from "./publish.mjs";
 import { itemText, loadItems } from "./record.mjs";
@@ -86,6 +86,19 @@ test("only a real quote that has the statement's numbers proves it", () => {
   assert.match(one("Any sentence.", null), /not judged/);
   assert.match(one("Any sentence.", { verdict: "wrong", why: "invented" }), /invented/);
   assert.match(one("curl x", { verdict: "general" }, "code"), /without proof/);
+});
+
+test("a statement that is a passage of the facts needs no quote; a misquoted one is asked about once more", async () => {
+  const evidence = evidenceText(bundle, []);
+  const s = [{ id: 1, kind: "sentence", text: "A lease lasts 900 seconds unless the call asks for more." }, { id: 2, kind: "sentence", text: "Project Mate holds an item for 900 seconds." }, { id: 3, kind: "sentence", text: "Project Mate is quick." }];
+  const asked = [];
+  const reader = (second) => async (list) => { asked.push(list.map((x) => x.id)); return asked.length === 1
+    ? [{ id: 1, verdict: "proven", quotes: ["made up by the reader"] }, { id: 2, verdict: "proven", quotes: ["a lease is 900 seconds long"] }, { id: 3, verdict: "wrong", why: "not said" }]
+    : [{ id: 2, verdict: "proven", quotes: [second] }, { id: 3, verdict: "general" }]; };
+  assert.deepEqual((await judge(s, evidence, product, reader("A lease lasts 900 seconds"))).length, 1, "only the wrong one is left, and a second answer cannot change that verdict");
+  assert.deepEqual(asked, [[1, 2, 3], [2]]);
+  asked.length = 0;
+  assert.equal((await judge(s, evidence, product, reader("still made up here"))).length, 2);
 });
 
 test("a sample must have the shape of its call", () => {
