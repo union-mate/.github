@@ -8,7 +8,7 @@ export const needs = (...names) => (env, lang) => {
 };
 export const secrets = (env, lang, ...names) => names.map((n) => secretFor(env, n, lang));
 /** An article as a channel posts it: the disclosure first, the text, then the own-site page. */
-export const articleBody = ({ item, lang, url }) => `*${DISCLOSURE[lang]}*\n\n${item.body.trim()}\n\n---\n\n${READ_MORE[lang]}: ${url}\n`;
+export const articleBody = ({ item, lang, url }) => `*${item.meta.approved === true ? AI_LABEL[lang] : DISCLOSURE[lang]}*\n\n${item.body.trim()}\n\n---\n\n${READ_MORE[lang]}: ${url}\n`;
 /** Per run, per channel and language: an account's listing read once and reused for every item. */
 export const cacheOf = (ctx) => (ctx.cache ??= {});
 /** The exact link a social post of this channel carries (so /blog/en/foo never matches /blog/en/foo-bar). */

@@ -9,7 +9,7 @@ import { parseArticle, setField } from "../content-queue.mjs";
 import { LANGS } from "./config.mjs";
 
 const DATE_DIR = /^\d{4}-\d{2}-\d{2}$/;
-export const ITEM_KEYS = ["title", "description", "slug", "lang", "date", "topic", "product", "source", "index", "publish", "checks", "back_translation", "published"];
+export const ITEM_KEYS = ["title", "description", "slug", "lang", "date", "topic", "product", "source", "index", "publish", "approved", "checks", "claims", "back_translation", "published"];
 
 export const readJSON = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : fallback);
 /** Writes only when the text differs (a run with nothing new changes no file). Returns whether it wrote. */

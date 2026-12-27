@@ -14,6 +14,7 @@ import { OUR_HOSTS, OUR_PATHS, SITE, CONTENT_DIR, REPO, today } from "./config.m
 import { bannedIn, aiWordHits, languageClaimsIn, spelledNumbersIn, forCheck } from "./rules.mjs";
 import { numberTokens, loadProductBundle } from "./bundle.mjs";
 import { loadConfiguredProduct, productOf } from "./products.mjs";
+import { claimsSha } from "./claims.mjs";
 import { langState, loadItems, loadState, updateItem, signature, nearDuplicate } from "./record.mjs";
 
 const URL_RE = /https?:\/\/[^\s)\]>"'`<]+/gi;
@@ -228,7 +229,7 @@ function joinShellCommands(code) {
   return cmds;
 }
 
-function restHttpCodeProblems(body, bundle, { requireSample = false } = {}) {
+function restHttpCodeProblems(body, bundle, { requireSample = false, calls } = {}) {
   const out = [];
   const blocks = codeBlocks(body);
   const apiBase = bundle.product?.apiBase ?? "";
@@ -303,6 +304,7 @@ function restHttpCodeProblems(body, bundle, { requireSample = false } = {}) {
         for (const n of numberTokens(v)) if (!bundle.numberOk(n)) out.push(`curl query number not in the facts: ${n}`);
       }
       samples++;
+      calls?.push({ method, path: u.pathname, data });
       if (data !== null) {
         try {
           const parsedBody = JSON.parse(data);
@@ -318,6 +320,58 @@ function restHttpCodeProblems(body, bundle, { requireSample = false } = {}) {
     }
   }
   if (requireSample && samples === 0) out.push("no curl code sample calling the API");
+  return [...new Set(out)];
+}
+
+/** What a value has that a schema does not: unknown fields at any depth, values not listed, wrong kinds. */
+function misfit(val, schema, schemas, at = "", depth = 0) {
+  const s = schema?.$ref ? schemas[schema.$ref.split("/").at(-1)] : schema;
+  if (!s || depth > 12) return [];
+  const any = s.anyOf ?? s.oneOf;
+  if (any) { const all = any.map((x) => misfit(val, x, schemas, at, depth + 1)); return all.some((x) => !x.length) ? [] : all[0]; }
+  if (s.allOf) return [];
+  const where = at || "the top level";
+  if (s.enum) return s.enum.map(String).includes(String(val)) ? [] : [`${where} cannot be ${JSON.stringify(val)}`];
+  if (s.properties) {
+    if (!val || typeof val !== "object" || Array.isArray(val)) return [`${where} is an object in the API`];
+    return Object.entries(val).flatMap(([k, v]) => {
+      if (Object.hasOwn(s.properties, k)) return misfit(v, s.properties[k], schemas, at ? `${at}.${k}` : k, depth + 1);
+      return s.additionalProperties ? [] : [`${where} has no field ${k}`];
+    });
+  }
+  if (s.items) return Array.isArray(val) ? val.flatMap((v) => misfit(v, s.items, schemas, `${at}[]`, depth + 1)) : [`${where} is a list in the API`];
+  const kind = { string: "string", integer: "number", number: "number", boolean: "boolean" }[s.type];
+  return kind && typeof val !== kind ? [`${where} is ${/^[aeiou]/.test(s.type) ? "an" : "a"} ${s.type} in the API, not ${val === null ? "null" : typeof val}`] : [];
+}
+
+/** Whether each sample has the shape of the call it belongs to: a curl body that of its request (required fields too), a
+ *  json block that of an answer or request of a call the article makes or names, or of an error. */
+export function shapeProblems(body, bundle) {
+  const calls = [], out = [];
+  restHttpCodeProblems(body, bundle, { calls });
+  const schemas = bundle.raw.openapi.components?.schemas ?? {};
+  const schemaOf = (x) => Object.values(x?.content ?? {}).find((c) => c?.schema)?.schema;
+  const opOf = (method, path) => { const e = bundle.endpoints.find((x) => x.method === method && x.path === path) ?? bundle.endpoints.find((x) => x.method === method && x.re.test(path)); return e && bundle.raw.openapi.paths[e.path][method.toLowerCase()]; };
+  const parse = (t) => { try { return JSON.parse(t); } catch { return undefined; } }; // the code check says so
+  const ops = new Set();
+  for (const c of calls) {
+    const op = opOf(c.method, c.path), req = schemaOf(op?.requestBody), sent = c.data === null ? undefined : parse(c.data);
+    if (op) ops.add(op);
+    if (!req || !sent || typeof sent !== "object") continue;
+    for (const p of misfit(sent, req, schemas)) out.push(`the body of ${c.method} ${c.path}: ${p}`);
+    const need = (req.$ref ? schemas[req.$ref.split("/").at(-1)] : req)?.required ?? [];
+    for (const k of need) if (!Object.hasOwn(sent, k)) out.push(`the body of ${c.method} ${c.path} needs ${k}`);
+  }
+  for (const m of proseOf(body).matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+(\/[\w{}/.-]*[\w}])/g)) { const op = opOf(m[1], m[2]); if (op) ops.add(op); }
+  const unlisted = [...ops].some((op) => op.responses?.["200"] && !schemaOf(op.responses["200"])); // the description gives no shape for its answer
+  const known = [...ops].flatMap((op) => [...Object.values(op.responses ?? {}).map(schemaOf), schemaOf(op.requestBody)]).concat(schemas.Error).filter(Boolean);
+  for (const b of codeBlocks(body).filter((x) => x.lang === "json")) {
+    const val = parse(b.code);
+    if (val === undefined || val?.jsonrpc || val?.mcpServers) continue; // protocol messages and client settings are not in the API description
+    if (unlisted || !known.length) continue;
+    const tries = known.map((s) => misfit(val, s, schemas)).sort((x, y) => x.length - y.length);
+    if (tries[0].length) out.push(`the json sample is not what any call in the article sends or answers: ${tries[0].slice(0, 3).join("; ")}`);
+  }
   return [...new Set(out)];
 }
 
@@ -418,11 +472,24 @@ export function structureProblems(body, source) {
 
 // ---------------------------------------------------------------- items and posts
 
-/** Every check on one item: { pass, results: { name: "pass" | "fail" }, reasons }. */
+/** What the stored answer of the claim check says (scripts/daily/claims.mjs); a translation follows its English source. */
+function claimsHeld(item, source) {
+  const it = item.lang === "en" ? item : source;
+  if (!it) return ["no English source to follow"];
+  const c = it.meta.claims;
+  if (!c?.checked) return ["the claims are not checked yet"];
+  if (c.sha !== claimsSha(it)) return ["the text changed after its claims were checked"];
+  if (item.lang !== "en") return c.pass ? [] : ["the English source has claims that are not proven"];
+  return c.pass ? [] : c.problems ?? ["claims not proven"];
+}
+
+/** Every check on one item: { pass, results: { name: "pass" | "fail" }, reasons }. With review on, an article a person
+ *  approved (`approved: true`, by merging its pull request) passes; what it was held for is kept as "waived". */
 export function checkItem(item, { bundle, languageState, source, titles }) {
   const results = {}, reasons = [];
   const put = (name, problems) => { results[name] = problems.length ? "fail" : "pass"; for (const p of problems) reasons.push(`${name}: ${p}`); };
   const m = item.meta ?? {};
+  const asWritten = { item, source };
   const body = forCheck(item.body);
   item = { ...item, body };
   if (source) source = { ...source, body: forCheck(source.body) };
@@ -452,7 +519,15 @@ export function checkItem(item, { bundle, languageState, source, titles }) {
   }
   const st = langState(languageState, item.lang);
   put("gate", product.requireLanguageGate === false || st === "passed" ? [] : [`language gate: ${item.lang} is ${st} (it needs a passed production check)`]);
-  return { pass: Object.values(results).every((r) => r === "pass"), results, reasons };
+  if (product.claimCheck) {
+    put("shape", shapeProblems(item.body, bundle));
+    put("claims", claimsHeld(asWritten.item, asWritten.source));
+  }
+  if (product.review === "all") put("review", m.approved === true ? [] : ["waits for a person to approve it"]);
+  if (m.approved === true && ["held", "all"].includes(product.review)) {
+    for (const [k, v] of Object.entries(results)) if (v === "fail" && k !== "front_matter") results[k] = "waived";
+  }
+  return { pass: Object.values(results).every((r) => r !== "fail"), results, reasons };
 }
 
 /** X counts a link as 23 and a CJK character as 2; Bluesky counts graphemes; Mastodon counts a link as 23. */

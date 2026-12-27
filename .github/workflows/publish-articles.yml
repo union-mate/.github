@@ -31,7 +31,7 @@ on:
         type: string
         default: "main"
       task:
-        description: "Task to run: daily or check-keys"
+        description: "Task to run: daily, post (a product with postWhenLive: post the last days' articles whose pages are live by now) or check-keys"
         type: string
         default: "daily"
       dry_run:
@@ -53,7 +53,7 @@ on:
 
 jobs:
   daily:
-    if: inputs.task == 'daily'
+    if: inputs.task == 'daily' || inputs.task == 'post'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
@@ -69,6 +69,7 @@ jobs:
       CONTENT_REPO: ${{ inputs.content_repo }}
       DATA_BRANCH: ${{ inputs.content_branch }}
       CALLER_REPO: ${{ github.repository }}
+      LATE_DAYS: ${{ inputs.task == 'post' && '6' || '' }}
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout caller product repository
@@ -135,6 +136,7 @@ jobs:
           echo "::error::Set CONTENT_DEPLOY_KEY (write deploy key) or CONTENT_PUSH_TOKEN (PAT) to commit articles to ${CONTENT_REPO}."
           exit 1
       - name: Write today's article and translations
+        if: inputs.task == 'daily'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DAILY_WRITER_MODEL: ${{ vars.DAILY_WRITER_MODEL }}
@@ -143,9 +145,10 @@ jobs:
           DAILY_PRICE_OUT_PER_M: ${{ vars.DAILY_PRICE_OUT_PER_M }}
         run: node engine/scripts/daily/write.mjs
       - name: Check today's generated files
+        if: inputs.task == 'daily'
         run: node engine/scripts/daily/check.mjs "$TODAY"
       - name: Commit generated articles to shared archive
-        if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
+        if: always() && inputs.task == 'daily' && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
         run: |
           bash "$RUNNER_TEMP/push.sh" "content(${CALLER_REPO}): daily articles for $TODAY"
       - name: Mark X and LinkedIn intents before posting
@@ -199,21 +202,31 @@ jobs:
           HASHNODE_PUBLICATION_ID: ${{ secrets.HASHNODE_PUBLICATION_ID }}
         run: node engine/scripts/daily/publish.mjs
       - name: Weekly paste pack (Juejin, CSDN, Velog)
+        if: inputs.task == 'daily'
         continue-on-error: true
         run: node engine/scripts/daily/publish.mjs pastepack
       - name: Commit posted URLs to shared archive
         if: always() && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
         run: |
           bash "$RUNNER_TEMP/push.sh" "content(${CALLER_REPO}): record posts for $TODAY"
+      - name: Offer held articles for review as a pull request (products with review on)
+        id: review
+        if: inputs.task == 'daily' && env.DRY_RUN != '1' && env.CAN_COMMIT == 'true'
+        run: node engine/scripts/daily/review.mjs
       - name: Fail if any channel post errored
         if: steps.publish.outcome == 'failure'
         run: |
           echo "::error::Some channel posts failed; check the publish step log above."
           exit 1
       - name: Fail if the article's checks held it back
-        if: env.DRY_RUN != '1'
+        if: inputs.task == 'daily' && env.DRY_RUN != '1'
         run: |
           if ! grep -qx 'publish: true' "$CONTENT_DIR/daily/$TODAY/en.md"; then
+            ID="$(jq -r .id "$BLOG_CONFIG")"
+            if [ "$(jq -r '.review // "none"' "$BLOG_CONFIG")" != "none" ] && git -C "$CONTENT_DIR" ls-remote --exit-code --heads origin "review/$ID-$TODAY" > /dev/null; then
+              echo "::warning::The article for $TODAY waits for a person: ${CONTENT_REPO}, branch review/$ID-$TODAY. Merging its pull request publishes it."
+              exit 0
+            fi
             echo "::error::The article for $TODAY did not pass its checks, so nothing was published. The check step says why."
             exit 1
           fi

@@ -66,6 +66,8 @@ export function loadProductConfig(configPath) {
   // where this product's articles are served, when not on the shared site: their links in posts name it
   const blogSite = raw.blogSite === undefined ? undefined : String(raw.blogSite).replace(/\/+$/, "");
   if (blogSite !== undefined && !/^https:\/\/[a-z0-9.-]+$/.test(blogSite)) throw new Error(`${abs}: blogSite must be an https origin`);
+  const review = raw.review ?? "none";
+  if (!["none", "held", "all"].includes(review)) throw new Error(`${abs}: review must be none, held or all`);
   const ctaPath = typeof raw.ctaPath === "string" ? raw.ctaPath : "/";
   const ctaQuery = typeof raw.ctaQuery === "string" ? raw.ctaQuery : "";
   const factsPath = resolve(baseDir, raw.factsDir ?? "facts");
@@ -84,6 +86,11 @@ export function loadProductConfig(configPath) {
     requireLanguageGate: raw.requireLanguageGate === true,
     forbidAIWord: raw.forbidAIWord === true,
     allowEnglishInvite: raw.allowEnglishInvite !== false,
+    // each off unless the product turns it on: every claim proven from the facts, held articles offered as a pull request
+    // ("held") or every article ("all"), and channel posts only once the article's page is live
+    claimCheck: raw.claimCheck === true,
+    review,
+    postWhenLive: raw.postWhenLive === true,
     factsDir: () => factsPath,
     topicsFile: () => topicsPath,
     ...(sdkEntry ? { sdkEntry } : {}),
