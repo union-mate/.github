@@ -116,6 +116,7 @@ Any service/product repository publishes verified developer tutorials into the s
    - A topic's `search`: the phrase readers look for, used once in the title and first paragraph.
 6. **Test safely before waiting for cron:**
    - Run **Actions → My Service Articles → Run workflow** with `dry_run: true` first to verify facts, topic selection, and SSH checkout cleanly.
+   - `task: preview` with `dry_run: false` writes and checks the next article and shows it in the log. Nothing is committed or posted; it costs one article's writer calls.
 
 ## 3. Reusable Weekly Dependency & Security Upgrader for SDKs (`.github/workflows/weekly-deps.yml`)
 

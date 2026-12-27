@@ -173,3 +173,10 @@ test("the front matter keeps the claims and the approval", () => {
   assert.match(itemText({ title: "T", approved: true, claims: { pass: true } }, "B"), /approved: true\nclaims: \{"pass":true\}/);
   assert.ok(readFileSync(new URL("./claims.mjs", import.meta.url), "utf8").includes("character for character"));
 });
+
+test("a preview run commits and posts nothing", () => {
+  const steps = readFileSync(new URL("../../.github/workflows/publish-articles.yml", import.meta.url), "utf8").split(/\n      - (?=name:|uses:)/);
+  const acts = steps.filter((x) => /push\.sh" "|publish\.mjs|review\.mjs/.test(x));
+  assert.equal(acts.length, 6);
+  for (const x of acts) assert.match(x, /^        if: .*inputs\.task (?:== 'daily'|!= 'preview')/m, x.split("\n")[0]);
+});
