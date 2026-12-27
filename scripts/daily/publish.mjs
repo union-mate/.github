@@ -57,6 +57,7 @@ function makeBundleResolver(bundle, bundleFor) {
 function due({ ch, lang, todays, items, en, env, resolveBundle, state, social, hashes, date, ownMarker = false }) {
   const it = todays.find((i) => i.lang === lang);
   if (!it) return { skip: "no item today" };
+  if (PRODUCTS[it.meta.product || "brain"]?.social === false) return { skip: "off: this product's articles go to its own site only" };
   const on = ch.enabled(env, lang);
   if (on !== true) return { skip: `off: ${on}` };
   const itemBundle = resolveBundle(it);
@@ -203,6 +204,7 @@ async function main() {
   const configured = loadConfiguredProduct(process.env);
   const bundle = configured ? loadProductBundle(REPO, configured) : undefined;
   const productId = configured?.id;
+  if (configured?.social === false) { log(`${configured.name}: articles go to its own site only; no channel is called.`); return; }
   if (cmd === "pastepack") { await pastePack({ contentDir, date, dryRun, log, bundle, productId }); return; }
   if (cmd === "intent") { await markIntents({ contentDir, date, dryRun, log, bundle, productId, runId: runId || (dryRun ? "dry-run" : "") }); return; }
   if (cmd) { console.error("usage: publish.mjs [intent | pastepack]"); process.exit(2); }

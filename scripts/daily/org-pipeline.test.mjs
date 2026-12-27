@@ -11,6 +11,9 @@ import { loadProductConfig } from "./products.mjs";
 import { loadProductBundle } from "./bundle.mjs";
 import { checkDay, codeProblems, factProblems } from "./check.mjs";
 import { itemText, writeIfChanged } from "./record.mjs";
+import { requestFor, writeDay } from "./write.mjs";
+import { CostMeter, fakeWriter } from "./writer.mjs";
+import { publishDay } from "./publish.mjs";
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -164,6 +167,38 @@ test("a sample response may show example times, but only values the API has", ()
     assert.deepEqual(factProblems(`\`\`\`json\n{ "id": ${time} }\n\`\`\``, bundle), []);
     assert.match(factProblems(`It began at ${time}.`, bundle).join(), /number not in the facts/, "a time in the text is still a claim");
     assert.match(factProblems('```json\n{ "id": 4711 }\n```', bundle).join(), /number not in the facts: 4711/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a product with social: false gets no posts written and no channel called", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "org-blog-own-only-"));
+  try {
+    const cfgPath = makeFixtureRepo(dir, "own-only");
+    assert.equal(loadProductConfig(cfgPath).social, true, "posts stay on unless a product turns them off");
+    const raw = JSON.parse(readFileSync(cfgPath, "utf8"));
+    writeFileSync(cfgPath, JSON.stringify({ ...raw, social: false, scenario: "a story about a small shop", apiKeyExample: "demo_test_..." }));
+    const prod = loadProductConfig(cfgPath), bundle = loadProductBundle(dir, prod);
+    const contentDir = join(dir, "content"), date = "2026-12-28";
+    const writer = fakeWriter();
+    const topics = JSON.parse(readFileSync(prod.topicsFile(), "utf8")).topics;
+    await writeDay({ contentDir, date, writer, bundle, topics, meter: new CostMeter(), product: prod });
+    assert.ok(!writer.calls.includes("social"));
+    const { system } = requestFor("source", { product: prod, bundle, date, topic: topics[0] });
+    assert.match(system, /a story about a small shop, one ```bash/);
+    assert.match(system, /=demo_test_\.\.\./);
+    assert.doesNotMatch(system, /task coordination/);
+    const never = { id: "devto", kind: "article", enabled: () => true, find: () => assert.fail("channel called"), post: () => assert.fail("channel called") };
+    const r = await publishDay({ contentDir, date, bundle, productId: prod.id, channels: [never] });
+    assert.deepEqual([r.posted, r.errors], [[], []]);
+    for (const cmd of [[], ["intent"], ["pastepack"]]) {
+      const run = spawnSync(process.execPath, [join(ENGINE, "scripts/daily/publish.mjs"), ...cmd], {
+        env: { PATH: process.env.PATH, BLOG_CONFIG: cfgPath, BLOG_SOURCE_REPO: dir, CONTENT_DIR: contentDir, TODAY: date, DEVTO_API_KEY: "x", RUN_ID: "1" }, encoding: "utf8",
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /own site only; no channel is called/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
