@@ -132,6 +132,8 @@ Org-wide weekly dependency & security upgrade workflow for Go and Node/TS produc
 - **Immediate 0-day security bypass:** reachable advisories detected by `govulncheck` or `npm audit` bypass the cooldown immediately (including indirect Go modules and exact-pinned npm packages).
 - **Full verification gates:** runs `go vet ./...` + `go test -race ./...` + post-upgrade `govulncheck ./...` for Go services, and configured `typecheck` / `build` / `test` scripts + `npm audit --omit=dev` for Node/TS services.
 - **PR-only production safety:** **NEVER** pushes directly to the default branch and **NEVER** auto-deploys production. Opens or updates a single PR on `chore/weekly-deps` with a staging-first deployment checklist.
+- **Families move together:** packages that ask for exactly each other's version (such as `@tiptap`) are unlocked and upgraded in one step. A real conflict still fails the run; nothing is forced.
+- **Live branch other than the default one:** put the workflow on the default branch (GitHub starts schedules only from there) and name the live one in `branch`. `pr_note` puts a line on top of the PR, for instance that merging it releases.
 
 ```yaml
 name: Weekly Dependency & Security Upgrades

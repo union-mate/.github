@@ -12,7 +12,7 @@
  *     NEVER pushes directly to the default branch or auto-deploys production.
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compareSemver, parseSemver, pickNpmUpgrade } from "./upgrade.mjs";
@@ -301,6 +301,44 @@ function lockSnapshot(cwd) {
   return existsSync(lockPath) ? readFileSync(lockPath, "utf8") : "";
 }
 
+/**
+ * Lets go of `names` in a lock file, and of every package tied to exactly their locked version, so npm can move them
+ * together. Families such as @tiptap ask for exactly the same version of each other: with the old ones still locked, npm
+ * calls the upgrade a conflict (ERESOLVE). Everything else stays locked. Returns how many entries were let go.
+ */
+export function unlockTogether(lock, names) {
+  const packages = lock.packages ?? {};
+  const nameOf = (path) => path.split("node_modules/").at(-1);
+  const free = new Set(names);
+  for (let before = -1; before !== free.size; ) {
+    before = free.size;
+    for (const [path, entry] of Object.entries(packages)) {
+      const tied = Object.entries(entry.peerDependencies ?? {}).some(([peer, range]) => free.has(peer) && parseSemver(range));
+      if (path && tied) free.add(nameOf(path));
+    }
+  }
+  const gone = Object.keys(packages).filter((path) => path && free.has(nameOf(path)));
+  for (const path of gone) delete packages[path];
+  return gone.length;
+}
+
+/** `npm install` after package.json changed. A family that has to move together gets one more try; a real conflict still fails. */
+export function npmInstall(cwd, names, env = {}, runner = run) {
+  const install = () => runner("npm", ["install", "--no-audit", "--no-fund"], cwd, { env });
+  try {
+    install();
+  } catch (e) {
+    const lockPath = join(cwd, "package-lock.json");
+    if (!/ERESOLVE/.test(e.message) || !existsSync(lockPath)) throw e;
+    const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+    if (!unlockTogether(lock, names)) throw e;
+    writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
+    // the installed copies would hold the old versions in place as well
+    rmSync(join(cwd, "node_modules"), { recursive: true, force: true });
+    install();
+  }
+}
+
 async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
   const abs = resolve(spec.dir);
   const label = spec.dir === "." ? "node" : `node:${spec.dir}`;
@@ -315,7 +353,7 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
   const preAudit = run("npm", ["audit", "--json"], abs, { allowFailure: true, env: extraEnv });
   const { vulnNames: vuln } = parseNpmAuditVulns(preAudit.stdout);
 
-  let directChanged = false;
+  const upgraded = [];
   for (const section of ["dependencies", "devDependencies"]) {
     const deps = pkg[section] ?? {};
     for (const [name, verSpec] of Object.entries(deps)) {
@@ -330,7 +368,7 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
       const picked = pickNpmUpgrade(verSpec, meta, { nowMs, cooldownDays, securityFix: isSecurity });
       if (!picked) continue;
       deps[name] = picked.to;
-      directChanged = true;
+      upgraded.push(name);
       const scope = section === "dependencies" ? "runtime" : "dev";
       changes.push(`${label}: ${name} ${picked.from} -> ${picked.to} (${scope}${isSecurity ? ", security" : ""})`);
       if (isSecurity) hasSecurityFixes = true;
@@ -338,15 +376,15 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
   }
 
   if (!dryRun) {
-    if (directChanged) {
+    if (upgraded.length > 0) {
       writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
-      run("npm", ["install", "--no-audit", "--no-fund"], abs, { env: extraEnv });
+      npmInstall(abs, upgraded, extraEnv);
     }
     if (vuln.size > 0) {
       run("npm", ["audit", "fix", "--no-audit", "--no-fund"], abs, { allowFailure: true, env: extraEnv });
     }
     const afterLock = lockSnapshot(abs);
-    if (afterLock !== beforeLock && !directChanged) {
+    if (afterLock !== beforeLock && upgraded.length === 0) {
       changes.push(`${label}: updated transitive dependencies via npm audit fix`);
       hasSecurityFixes = true;
     }
