@@ -62,27 +62,51 @@ export class CostMeter {
   }
 }
 
-/** The writing service: POST .../models/<id>:generateContent, key in the x-goog-api-key header (never the URL). */
-export function geminiWriter({ apiKey, model = DEFAULT_WRITER_MODEL, fetch = globalThis.fetch, thinkingLevel, temperature = 0.4, pricesExplicit = false }) {
-  if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+/** The Google Cloud project of a service account's address (name@project.iam.gserviceaccount.com). */
+export function projectOf(account) {
+  const m = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$/.exec(String(account ?? ""));
+  if (!m) throw new Error("google_service_account is not an address like name@project.iam.gserviceaccount.com");
+  return m[1];
+}
+
+/** How a run reaches the writing service: with a key, or signed in to Google as a service account (no key; the token
+ *  lasts for this run and its project pays). null when neither is set. */
+export function writerAccess(env = {}) {
+  if (env.GOOGLE_WRITER_ACCOUNT) {
+    const project = projectOf(env.GOOGLE_WRITER_ACCOUNT);
+    if (!env.GOOGLE_WRITER_TOKEN) throw new Error("the Google sign-in gave no token: check the sign-in step and the caller's id-token: write");
+    return { token: env.GOOGLE_WRITER_TOKEN, project };
+  }
+  return env.GEMINI_API_KEY ? { apiKey: env.GEMINI_API_KEY } : null;
+}
+
+/** The writing service: POST .../models/<id>:generateContent, key in the x-goog-api-key header (never the URL); with
+ *  `token` and `project` instead of a key, the same request to the project's own endpoint. */
+export function geminiWriter({ apiKey, token, project, model = DEFAULT_WRITER_MODEL, fetch = globalThis.fetch, thinkingLevel, temperature = 0.4, pricesExplicit = false }) {
+  if (!apiKey && !(token && project)) throw new Error("GEMINI_API_KEY is not set");
+  const url = token
+    ? `https://aiplatform.googleapis.com/v1/projects/${project}/locations/global/publishers/google/models/${encodeURIComponent(model)}:generateContent`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const access = token ? { authorization: `Bearer ${token}` } : { "x-goog-api-key": apiKey };
+  const hidden = [token || apiKey];
   return {
     /** Whether the version that answered has a known price (explicit prices cover any version). */
     versionPriced: (v) => pricesExplicit || versionPriced(v),
     async generate({ system, user, maxOutputTokens, json = false, thinkingLevel: perCall }) {
-      const level = thinkingLevel || perCall; // the env value, when set, wins over the task's own level
+      const asked = thinkingLevel || perCall; // the env value, when set, wins over the task's own level
+      const level = token && asked ? asked.toUpperCase() : asked; // the project endpoint documents LOW, not low
       const generationConfig = { maxOutputTokens, temperature, ...(json ? { responseMimeType: "application/json" } : {}), ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}) };
       let res, text;
       try {
         res = await fetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+          headers: { "content-type": "application/json", ...access },
           body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig }),
         });
         text = await res.text();
-      } catch (e) { throw new Error(`writing service unreachable: ${redact(String(e?.message ?? e), [apiKey])}`); }
+      } catch (e) { throw new Error(`writing service unreachable: ${redact(String(e?.message ?? e), hidden)}`); }
       // 4xx other than 429: the request was refused before any writing, so nothing was billed
-      if (!res.ok) throw Object.assign(new Error(`writing service answered ${res.status}: ${redact(text.slice(0, 300), [apiKey])}`), { notCharged: res.status >= 400 && res.status < 500 && res.status !== 429 });
+      if (!res.ok) throw Object.assign(new Error(`writing service answered ${res.status}: ${redact(text.slice(0, 300), hidden)}`), { notCharged: res.status >= 400 && res.status < 500 && res.status !== 429 });
       let body;
       try { body = JSON.parse(text); } catch { throw new Error("writing service answered with a body that is not JSON"); }
       const c = body.candidates?.[0];
