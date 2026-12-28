@@ -1,14 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   escapeGoModulePath,
   failureText,
   formatServiceSummary,
+  npmInstall,
   parseDirSpecs,
   parseExtraEnv,
   parseGovulncheckStream,
   parseJsonStream,
   pickGoUpgrade,
+  unlockTogether,
 } from "./service-upgrade.mjs";
 
 const DAY = 86_400_000;
@@ -167,4 +172,53 @@ test("a long failed output shows the failing tests and the end, not everything",
   assert.match(text, /ok 499 - later$/);
   assert.ok(text.length < 5000);
   assert.equal(failureText("short"), "short");
+});
+
+// The lock file of a family that moves in step, as @tiptap does: each package asks for exactly the same version of the others.
+const family = () => ({
+  packages: {
+    "": { dependencies: { "@fam/core": "^1.0.1", "@fam/kit": "^1.0.1", other: "^2.0.0" } },
+    "node_modules/@fam/core": { version: "1.0.0", peerDependencies: { "@fam/pm": "1.0.0" } },
+    "node_modules/@fam/kit": { version: "1.0.0", dependencies: { "@fam/bold": "1.0.0" } },
+    "node_modules/@fam/bold": { version: "1.0.0", peerDependencies: { "@fam/core": "1.0.0" } },
+    "node_modules/@fam/deep": { version: "1.0.0", peerDependencies: { "@fam/bold": "1.0.0" } },
+    "node_modules/kit/node_modules/@fam/core": { version: "0.9.0" },
+    "node_modules/loose": { version: "3.0.0", peerDependencies: { "@fam/core": "^1.0.0" } },
+    "node_modules/other": { version: "2.0.0" },
+  },
+});
+
+test("unlockTogether lets go of the upgraded packages and those tied to exactly their old version, and of nothing else", () => {
+  const lock = family();
+  assert.equal(unlockTogether(lock, ["@fam/core", "@fam/kit"]), 5);
+  assert.deepEqual(Object.keys(lock.packages), ["", "node_modules/loose", "node_modules/other"]);
+});
+
+test("npmInstall unlocks a family once when npm cannot resolve it, and reports any other failure as it is", () => {
+  const dir = mkdtempSync(join(tmpdir(), "npm-install-"));
+  const lockPath = join(dir, "package-lock.json");
+  const start = () => writeFileSync(lockPath, JSON.stringify(family()));
+  const npm = (...answers) => {
+    const calls = [];
+    return { calls, run: (cmd, args) => { calls.push([cmd, ...args].join(" ")); const a = answers.shift(); if (a) throw new Error(a); } };
+  };
+
+  start();
+  const fine = npm(null);
+  npmInstall(dir, ["@fam/core"], {}, fine.run);
+  assert.equal(fine.calls.length, 1);
+  assert.ok(JSON.parse(readFileSync(lockPath, "utf8")).packages["node_modules/@fam/core"], "a lock file that works is left alone");
+
+  const family2 = npm("npm error code ERESOLVE", null);
+  npmInstall(dir, ["@fam/core"], {}, family2.run);
+  assert.equal(family2.calls.length, 2);
+  assert.equal(family2.calls.some((c) => /force|legacy-peer-deps/.test(c)), false, "a real conflict must stay an error");
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).packages["node_modules/@fam/bold"], undefined);
+
+  start();
+  assert.throws(() => npmInstall(dir, ["@fam/core"], {}, npm("npm error code ERESOLVE", "npm error code ERESOLVE").run), /ERESOLVE/);
+  start();
+  const other = npm("npm error code E404");
+  assert.throws(() => npmInstall(dir, ["@fam/core"], {}, other.run), /E404/);
+  assert.equal(other.calls.length, 1);
 });

@@ -47,6 +47,14 @@ on:
         description: "Branch name for weekly upgrade PRs"
         type: string
         default: "chore/weekly-deps"
+      branch:
+        description: "Branch to upgrade and to open the pull request against (empty: the branch the caller runs on). For a repository whose live branch isn't its default one: GitHub runs schedules only from the default branch"
+        type: string
+        default: ""
+      pr_note:
+        description: "Optional first line of the pull request, such as what merging it sets off"
+        type: string
+        default: ""
       extra_env:
         description: "Optional newline-separated non-secret KEY=VALUE build/test environment variables"
         type: string
@@ -76,6 +84,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
+          ref: ${{ inputs.branch }}
       - name: Checkout org upgrade engine
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,11 +142,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_BRANCH: ${{ inputs.pr_branch }}
-          BASE_BRANCH: ${{ github.ref_name }}
+          BASE_BRANCH: ${{ inputs.branch || github.ref_name }}
+          PR_NOTE: ${{ inputs.pr_note }}
           HAS_SEC: ${{ steps.upgrade.outputs.has_security_fixes }}
           SUMMARY: ${{ steps.upgrade.outputs.summary }}
         run: |
           set -euo pipefail
+          if [ -n "${PR_NOTE}" ]; then SUMMARY="**${PR_NOTE}**"$'\n\n'"${SUMMARY}"; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "${PR_BRANCH}"
@@ -155,8 +166,9 @@ jobs:
           # The checkout holds only the default branch, so a bare --force-with-lease refuses any branch that already exists.
           REMOTE_SHA="$(git ls-remote origin "refs/heads/${PR_BRANCH}" | cut -f1)"
           git push --force-with-lease="${PR_BRANCH}:${REMOTE_SHA}" origin "${PR_BRANCH}"
-          if gh pr view "${PR_BRANCH}" >/dev/null 2>&1; then
-            gh pr edit "${PR_BRANCH}" --title "${TITLE}" --body "${SUMMARY}"
+          # An open pull request is reused, and pointed at the right branch in case the default branch has changed since. A closed one is not.
+          if [ "$(gh pr view "${PR_BRANCH}" --json state --jq .state 2>/dev/null)" = "OPEN" ]; then
+            gh pr edit "${PR_BRANCH}" --base "${BASE_BRANCH}" --title "${TITLE}" --body "${SUMMARY}"
           else
             gh pr create --base "${BASE_BRANCH}" --head "${PR_BRANCH}" \
               --title "${TITLE}" --body "${SUMMARY}"
