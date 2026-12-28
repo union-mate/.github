@@ -50,6 +50,18 @@ on:
         description: "Ref of engine_repo containing scripts/daily/"
         type: string
         default: "main"
+      google_provider:
+        description: "Optional: sign the writer in to Google without a key. The full name of the Workload Identity provider (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>). Needs google_service_account, and id-token: write on the calling job. Empty: the writer uses the secret GEMINI_API_KEY"
+        type: string
+        default: ""
+      google_service_account:
+        description: "The service account the writer acts as (name@project.iam.gserviceaccount.com); its project pays for the calls"
+        type: string
+        default: ""
+      google_model:
+        description: "The writer model when signed in without a key; it needs a full model id, not a -latest name"
+        type: string
+        default: "gemini-3.8-flash"
 
 jobs:
   daily:
@@ -59,8 +71,9 @@ jobs:
     concurrency:
       group: union-mate-articles-${{ inputs.content_repo }}
       cancel-in-progress: false
-    permissions:
-      contents: read
+    # No permissions here on purpose: the job gets what the calling job or workflow gives, so a caller must state them:
+    # `contents: read`, and `id-token: write` only to sign in to Google without a key. Stating id-token here would make
+    # GitHub refuse every caller that does not give it.
     env:
       DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
       BLOG_CONFIG: ${{ github.workspace }}/source/${{ inputs.config_path }}
@@ -138,11 +151,25 @@ jobs:
       - name: Clear the day in this copy, so the preview writes a new article
         if: inputs.task == 'preview'
         run: rm -rf "${CONTENT_DIR:?}/daily/${TODAY:?}"
+      - name: Sign in to Google without a key
+        id: google
+        if: inputs.google_provider != '' && env.DRY_RUN != '1' && (inputs.task == 'daily' || inputs.task == 'preview')
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ inputs.google_provider }}
+          service_account: ${{ inputs.google_service_account }}
+          token_format: access_token
+          access_token_lifetime: 1800s
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Write today's article and translations
         if: inputs.task == 'daily' || inputs.task == 'preview'
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          DAILY_WRITER_MODEL: ${{ vars.DAILY_WRITER_MODEL }}
+          # one way in, never both: a caller with google_provider does not get the key, so it cannot fall back to it
+          GEMINI_API_KEY: ${{ inputs.google_provider == '' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_WRITER_ACCOUNT: ${{ inputs.google_provider != '' && inputs.google_service_account || '' }}
+          GOOGLE_WRITER_TOKEN: ${{ steps.google.outputs.access_token }}
+          DAILY_WRITER_MODEL: ${{ inputs.google_provider != '' && inputs.google_model || vars.DAILY_WRITER_MODEL }}
           DAILY_WRITER_THINKING_LEVEL: ${{ vars.DAILY_WRITER_THINKING_LEVEL }}
           DAILY_PRICE_IN_PER_M: ${{ vars.DAILY_PRICE_IN_PER_M }}
           DAILY_PRICE_OUT_PER_M: ${{ vars.DAILY_PRICE_OUT_PER_M }}

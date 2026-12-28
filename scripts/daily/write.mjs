@@ -6,7 +6,8 @@
  *
  *   node scripts/daily/write.mjs            # today (UTC); DRY_RUN=1 says what it would do: no call, no file change
  *
- * Env: GEMINI_API_KEY (the writing key), DAILY_WRITER_MODEL (default in config.mjs), DAILY_WRITER_THINKING_LEVEL
+ * Env: GEMINI_API_KEY (the writing key), or GOOGLE_WRITER_ACCOUNT and GOOGLE_WRITER_TOKEN (signed in to Google without a
+ * key; needs a full model id), DAILY_WRITER_MODEL (default in config.mjs), DAILY_WRITER_THINKING_LEVEL
  * (optional), DAILY_PRICE_IN_PER_M / DAILY_PRICE_OUT_PER_M (US$ per million tokens; needed when the writer id has no
  * price in config.mjs PRICE_TABLE), TODAY,
  * CONTENT_DIR, DRY_RUN=1, DAILY_WRITER=fake (offline; only with a CONTENT_DIR outside this repository's content/).
@@ -22,7 +23,7 @@ import {
 import { loadProductBundle } from "./bundle.mjs";
 import { loadConfiguredProduct, productOf, productForDate } from "./products.mjs";
 import { checkItem, checkSocial, titlesBefore } from "./check.mjs";
-import { CostMeter, CostCapError, geminiWriter, fakeWriter, pricesFor } from "./writer.mjs";
+import { CostMeter, CostCapError, geminiWriter, fakeWriter, pricesFor, writerAccess } from "./writer.mjs";
 import { CLAIMS_SYSTEM, claimsSha, judge as judgeClaims, evidenceText, short as shortText, postStatements, statementsOf } from "./claims.mjs";
 import { BANNED_EXAMPLES, bannedExamplesFor } from "./rules.mjs";
 import { loadItems, itemFile, itemText, writeIfChanged, writeJSON, readJSON, updateItem, loadState, langState, loadHashes, hashesFile } from "./record.mjs";
@@ -444,15 +445,16 @@ async function main() {
   const model = process.env.DAILY_WRITER_MODEL || DEFAULT_WRITER_MODEL;
   const prices = pricesFor(model, process.env);
   const meter = new CostMeter({ capUsd: DAILY_CAP_USD, inPerM: prices.inPerM, outPerM: prices.outPerM });
+  const access = dryRun ? null : writerAccess(process.env);
   let writer;
   if (dryRun) writer = { generate: () => { throw new Error("dry run"); } };
   else if (process.env.DAILY_WRITER === "fake") {
     if (resolve(contentDir) === resolve(CONTENT_DIR)) throw new Error("DAILY_WRITER=fake writes placeholder text: set CONTENT_DIR to a folder outside this repository's content/");
     writer = fakeWriter();
-  } else if (!process.env.GEMINI_API_KEY) {
+  } else if (!access) {
     summary("::warning::GEMINI_API_KEY is not set: no article written today (content/README.md, owner steps).");
     return;
-  } else writer = geminiWriter({ apiKey: process.env.GEMINI_API_KEY, model, thinkingLevel: process.env.DAILY_WRITER_THINKING_LEVEL || undefined, pricesExplicit: prices.explicit });
+  } else writer = geminiWriter({ ...access, model, thinkingLevel: process.env.DAILY_WRITER_THINKING_LEVEL || undefined, pricesExplicit: prices.explicit });
   const r = await writeDay({ contentDir, date, writer, bundle, topics, meter, product: prod, dryRun, log: summary });
   if (r.cost) summary(`Writer cost today: US$${r.cost.spent_usd.toFixed(4)} of US$${r.cost.cap_usd.toFixed(2)} (${r.cost.calls} calls).`);
 }
