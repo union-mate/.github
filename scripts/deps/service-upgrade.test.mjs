@@ -13,6 +13,7 @@ import {
   parseGovulncheckStream,
   parseJsonStream,
   pickGoUpgrade,
+  scriptsFor,
   unlockTogether,
 } from "./service-upgrade.mjs";
 
@@ -131,6 +132,18 @@ test("parseDirSpecs parses multiline/comma specs and preserves colon inside scri
     { dir: "site", scripts: ["build", "test"] },
   ]);
   assert.deepEqual(parseDirSpecs("."), [{ dir: ".", scripts: null }]);
+});
+
+test("scriptsFor runs the named scripts, the usual ones when none are named, and nothing for a dir marked none", () => {
+  const pkg = { scripts: { build: "x", test: "y", smoke: "z" } };
+  assert.deepEqual(scriptsFor({ dir: "a", scripts: ["smoke"] }, pkg), ["smoke"]);
+  assert.deepEqual(scriptsFor({ dir: "a", scripts: null }, pkg), ["build", "test"]);
+  assert.deepEqual(scriptsFor(parseDirSpecs("a:none")[0], pkg), []);
+});
+
+test("formatServiceSummary names the dirs whose upgrades were not tested", () => {
+  const summary = formatServiceSummary({ changes: ["node:a: x 1 -> 2 (runtime)"], remaining: [], untested: ["node:a"], cooldownDays: 5, dryRun: false });
+  assert.match(summary, /### Not tested by this job[^#]*- node:a/);
 });
 
 test("formatServiceSummary includes staging checklist on live changes and surfaces remaining advisories", () => {

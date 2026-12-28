@@ -16,7 +16,7 @@ on:
         type: string
         default: ""
       node_dirs:
-        description: "Comma- or newline-separated Node/TS dirs, optionally `dir:script1+script2` (empty to skip)"
+        description: "Comma- or newline-separated Node/TS dirs, optionally `dir:script1+script2`, or `dir:none` to upgrade without running its checks (empty to skip)"
         type: string
         default: ""
       go_version:

@@ -137,6 +137,7 @@ export function pickGoUpgrade(modObj, { nowMs = Date.now(), cooldownDays = 5, se
  * Parses comma- or newline-separated directory specifications.
  * Each entry is either `dir` or `dir:script1+script2` (split on the first colon so
  * npm script names containing colons like `test:unit` are preserved verbatim).
+ * `dir:none` upgrades and audits a dir without running its scripts, for checks GitHub's machines can't run.
  */
 export function parseDirSpecs(raw) {
   const entries = String(raw ?? "")
@@ -339,6 +340,12 @@ export function npmInstall(cwd, names, env = {}, runner = run) {
   }
 }
 
+/** The package scripts that must pass after an upgrade: the named ones, or the usual three where they exist. */
+export function scriptsFor(spec, pkg) {
+  if (spec.scripts?.length === 1 && spec.scripts[0] === "none") return [];
+  return spec.scripts ?? ["typecheck", "build", "test"].filter((s) => Boolean(pkg.scripts?.[s]));
+}
+
 async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
   const abs = resolve(spec.dir);
   const label = spec.dir === "." ? "node" : `node:${spec.dir}`;
@@ -390,7 +397,7 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
     }
   }
 
-  const scriptsToRun = spec.scripts ?? ["typecheck", "build", "test"].filter((s) => Boolean(pkg.scripts?.[s]));
+  const scriptsToRun = scriptsFor(spec, pkg);
   for (const script of scriptsToRun) {
     if (!pkg.scripts?.[script]) {
       throw new Error(`${label}: configured verification script "${script}" not found in package.json`);
@@ -403,11 +410,12 @@ async function processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv }) {
   const { advisories } = parseNpmAuditVulns(postAudit.stdout);
   const remaining = advisories.map((a) => `${label}: ${a}`);
 
-  return { changes, hasSecurityFixes, remaining };
+  const untested = changes.length > 0 && scriptsToRun.length === 0 ? [label] : [];
+  return { changes, hasSecurityFixes, remaining, untested };
 }
 
 /** Formats the Markdown PR / workflow summary. */
-export function formatServiceSummary({ changes, remaining, cooldownDays, dryRun }) {
+export function formatServiceSummary({ changes, remaining, untested = [], cooldownDays, dryRun }) {
   const lines = [];
   if (changes.length > 0) {
     lines.push("### Dependency & Security Updates");
@@ -418,6 +426,10 @@ export function formatServiceSummary({ changes, remaining, cooldownDays, dryRun 
   if (remaining.length > 0) {
     lines.push("", "### Remaining Advisories (Manual Review Required)");
     for (const r of remaining) lines.push(`- ${r}`);
+  }
+  if (untested.length > 0) {
+    lines.push("", "### Not tested by this job (run their own checks before merging)");
+    for (const u of untested) lines.push(`- ${u}`);
   }
   if (!dryRun && changes.length > 0) {
     lines.push(
@@ -464,6 +476,7 @@ async function main() {
 
   const allChanges = [];
   const allRemaining = [];
+  const allUntested = [];
   let hasSecurityFixes = false;
 
   for (const spec of goSpecs) {
@@ -477,6 +490,7 @@ async function main() {
     const r = await processNodeDir(spec, { cooldownDays, dryRun, nowMs, extraEnv });
     allChanges.push(...r.changes);
     allRemaining.push(...r.remaining);
+    allUntested.push(...r.untested);
     if (r.hasSecurityFixes) hasSecurityFixes = true;
   }
 
@@ -484,6 +498,7 @@ async function main() {
   const summary = formatServiceSummary({
     changes: allChanges,
     remaining: allRemaining,
+    untested: allUntested,
     cooldownDays,
     dryRun,
   });
