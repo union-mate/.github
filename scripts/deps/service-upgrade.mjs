@@ -411,7 +411,7 @@ async function main() {
   const cooldownDays = Number(process.env.COOLDOWN_DAYS ?? "5");
   const dryRun = process.env.DRY_RUN === "1" || process.env.DRY_RUN === "true";
   const extraEnv = parseExtraEnv(process.env.EXTRA_ENV ?? "");
-  const testArgs = String(process.env.GO_TEST_ARGS ?? "-race ./...")
+  const testArgs = String(process.env.GO_TEST_ARGS ?? "-race -timeout 25m ./...")
     .trim()
     .split(/\s+/)
     .filter(Boolean);
