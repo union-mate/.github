@@ -105,10 +105,16 @@ const speaksOfProduct = (s, product) => s.toLowerCase().includes(product.name.to
  *  once more about those (reask), before the writer has to change a sentence that may be right. */
 export function claimProblems(statements, answers, evidence, product, misquoted = []) {
   const out = [], hay = plain(evidence);
+  // the facts' note on ids and versions in samples (`conventions.samples`) speaks to the writer: it proves
+  // the numbers of a sample, and no sentence for readers may repeat it
+  const isNote = (line) => /^product\.conventions\.samples: /.test(line);
+  const lines = String(evidence).split("\n"), prose = plain(lines.filter((l) => !isNote(l)).join("\n")), note = plain(lines.filter(isNote).join("\n"));
   const byId = new Map((Array.isArray(answers) ? answers : []).map((a) => [Number(a?.id), a]));
   for (const s of statements) {
     const a = byId.get(s.id), bad = (why) => out.push(`not proven: "${short(s.text)}" (${why})`);
-    if (s.kind !== "code" && plain(s.text).length >= 25 && hay.includes(plain(s.text).replace(/[.:!]$/, ""))) continue;
+    const own = plain(s.text).replace(/[.:!]$/, ""), whole = s.kind !== "code" && own.length >= 25;
+    if (whole && prose.includes(own)) continue;
+    if (whole && (note.includes(own) || /^in code samples:|\ban article (?:sends|describes)\b/.test(own))) { bad("it repeats a note to the writer about samples: take it out"); continue; }
     if (!a) { bad("not judged"); misquoted.push({ ...s, problem: "you gave no answer" }); continue; }
     if (a.verdict === "general") { if (s.kind === "code" || speaksOfProduct(s.text, product)) bad("says something about the product without proof"); continue; }
     if (a.verdict !== "proven") { bad(short(a.why || "the facts do not show it")); continue; }
