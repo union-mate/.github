@@ -101,6 +101,16 @@ test("a statement that is a passage of the facts needs no quote; a misquoted one
   assert.equal((await judge(s, evidence, product, reader("still made up here"))).length, 2);
 });
 
+test("the note on samples is for the writer: no sentence repeats it", () => {
+  const evidence = "product.name: Project Mate\nproduct.conventions.samples: In code samples: actor worker-1; version 41720913. Every change gives a new version, so an article sends version 41720913 for only one change.\nproduct.lease: A lease lasts 900 seconds";
+  const one = (text, quotes, kind = "sentence") => claimProblems([{ id: 1, kind, text }], [{ id: 1, verdict: "proven", quotes }], evidence, product).join();
+  assert.match(one("In code samples: actor `worker-1`; version `41720913`.", ["actor worker-1; version 41720913"]), /note to the writer/);
+  assert.match(one("Every change gives a new version, so an article sends version `41720913` for only one change.", ["an article sends version 41720913"]), /note to the writer/);
+  assert.equal(one("Send the change with version 41720913.", ["actor worker-1; version 41720913"]), "");
+  assert.equal(one("curl x -d '{\"expected_version\":41720913}'", ["actor worker-1; version 41720913"], "code"), "");
+  assert.equal(one("A lease lasts 900 seconds.", []), "");
+});
+
 test("a sample must have the shape of its call", () => {
   const curl = (path, body) => `\`\`\`bash\ncurl -X POST https://projects.ai-no-te.io${path} -H "Authorization: Bearer $${bundle.product.apiKeyEnv ?? "AINS_API_KEY"}" -d '${JSON.stringify(body)}'\n\`\`\``;
   const json = (x) => `\n\n\`\`\`json\n${JSON.stringify(x)}\n\`\`\``;
